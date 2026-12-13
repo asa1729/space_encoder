@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Space Encoder 接続・診断</title>
+<style>
+:root{
+  --bg:#eceef5; --surface:#ffffff; --ink:#161a2e; --muted:#5c6280; --line:#d3d7e6;
+  --beam:#d97f00; --signal:#3a56d4; --ok:#1f8a5b; --bad:#c2410c; --on:#161a2e; --on-ink:#ffffff;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#0f1224; --surface:#181c36; --ink:#e8eaf6; --muted:#9aa1c4; --line:#2b3157;
+    --beam:#ffb23e; --signal:#7d93ff; --ok:#4ad19a; --bad:#ff8a5c; --on:#e8eaf6; --on-ink:#0f1224;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font:15px/1.6 "Hiragino Sans","Yu Gothic UI","Noto Sans JP",system-ui,sans-serif;
+  font-variant-numeric:tabular-nums}
+.wrap{max-width:1000px;margin:0 auto;padding:20px 16px 40px}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;margin-bottom:20px}
+h1{font-size:22px;margin:0;letter-spacing:.02em}
+h1 small{display:block;font-size:13px;font-weight:400;color:var(--muted);letter-spacing:0}
+.status{display:flex;align-items:center;gap:8px;margin-left:auto;color:var(--muted)}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--muted)}
+.dot.ok{background:var(--ok)} .dot.busy{background:var(--beam)} .dot.bad{background:var(--bad)}
+button{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);
+  border-radius:8px;padding:8px 14px;cursor:pointer}
+button.primary{background:var(--on);color:var(--on-ink);border-color:var(--on)}
+button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,input:focus-visible{outline:2px solid var(--signal);outline-offset:2px}
+.msg{min-height:1.6em;color:var(--bad);margin:0 0 12px}
+main{display:grid;grid-template-columns:minmax(280px,380px) 1fr;gap:28px;align-items:start}
+@media (max-width:760px){main{grid-template-columns:1fr}}
+.dial{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px;text-align:center}
+.dial svg{width:100%;height:auto;display:block}
+.dial .src{margin:4px 0 0;color:var(--muted);font-size:13px}
+section{padding:0 0 20px;margin:0 0 20px;border-bottom:1px solid var(--line)}
+section:last-child{border-bottom:0;margin-bottom:0}
+h2{font-size:15px;margin:0 0 10px}
+.btns{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:8px}
+.chip{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--surface);transition:none}
+.chip b{display:block;font-weight:600}
+.chip span{font-size:12px;color:var(--muted)}
+.chip.on{background:var(--on);border-color:var(--on)}
+.chip.on b,.chip.on span{color:var(--on-ink)}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.stat{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--surface)}
+.stat b{display:block;font-size:20px}
+.stat span{font-size:12px;color:var(--muted)}
+.note{font-size:13px;color:var(--muted);margin:8px 0 0}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-bottom:10px}
+.row label{display:flex;align-items:center;gap:8px}
+input[type=range]{width:140px;accent-color:var(--signal)}
+kbd{font:12px ui-monospace,Consolas,monospace;border:1px solid var(--line);border-radius:4px;padding:1px 5px;background:var(--surface)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Space Encoder<small>接続・診断</small></h1>
+    <div class="status"><span class="dot" id="dot"></span><span id="statusText">未接続</span></div>
+    <button class="primary" id="connectBtn">コントローラーを探す</button>
+  </header>
+  <p class="msg" id="msg" role="alert"></p>
+
+  <main>
+    <div class="dial">
+      <svg viewBox="0 0 320 320" role="img" aria-label="ダイヤルの角度">
+        <path d="M100 263.9A120 120 0 1 1 220 263.9" fill="none" stroke="var(--line)" stroke-width="10" stroke-linecap="round"/>
+        <path d="M44.1 128.9A120 120 0 0 1 275.9 128.9" fill="none" stroke="var(--signal)" stroke-opacity=".35" stroke-width="10"/>
+        <g id="ticks" stroke="var(--muted)" stroke-width="1.5"></g>
+        <text x="160" y="22" text-anchor="middle" font-size="12" fill="var(--muted)">正面</text>
+        <g id="needle">
+          <line x1="160" y1="160" x2="160" y2="52" stroke="var(--beam)" stroke-width="8" stroke-linecap="round"/>
+        </g>
+        <circle cx="160" cy="160" r="14" fill="var(--surface)" stroke="var(--ink)" stroke-width="2.5"/>
+        <circle cx="160" cy="160" r="3" fill="var(--ink)"/>
+        <text id="angleText" x="160" y="238" text-anchor="middle" font-size="34" font-weight="600" fill="var(--ink)">0.0°</text>
+        <text x="160" y="258" text-anchor="middle" font-size="12" fill="var(--muted)">濃い帯はビーム範囲(±75°)</text>
+      </svg>
+      <p class="src" id="srcText">入力元: キーボード</p>
+    </div>
+
+    <div>
+      <section>
+        <h2>スイッチ</h2>
+        <div class="btns" id="btns"></div>
+      </section>
+      <section>
+        <h2>通信の状態</h2>
+        <div class="stats">
+          <div class="stat"><b id="stAvg">-</b><span>通知間隔(平均 ms)</span></div>
+          <div class="stat"><b id="stMax">-</b><span>通知間隔(最大 ms)</span></div>
+          <div class="stat"><b id="stRate">-</b><span>受信回数/秒</span></div>
+        </div>
+        <p class="note">ボタンを押したりダイヤルを回したりしながら測ると、実際の応答の目安になります。操作しない間は約250msごとに届きます。</p>
+      </section>
+      <section>
+        <h2>コントローラーへの指令</h2>
+        <div class="row">
+          <label>残機 <input type="range" id="lives" min="0" max="3" value="3"><output id="livesOut">3</output></label>
+          <label>パワー <input type="range" id="power" min="0" max="12" value="6"><output id="powerOut">6</output></label>
+        </div>
+        <div class="row">
+          <button id="zeroBtn" disabled>いまの位置を正面にする</button>
+          <button id="flashBtn" disabled>被弾フラッシュ</button>
+          <button id="clearBtn" disabled>表示を消す</button>
+        </div>
+      </section>
+      <section>
+        <h2>キーボードでの代用(未接続のとき)</h2>
+        <p class="note" style="margin-top:0">
+          <kbd>←</kbd><kbd>A</kbd> 左 / <kbd>→</kbd><kbd>D</kbd> 右 / <kbd>Shift</kbd> 低速 / <kbd>Enter</kbd> 決定 /
+          <kbd>Space</kbd> 予備 / <kbd>P</kbd> ポーズ / <kbd>Esc</kbd> タイトルへ /
+          <kbd>Q</kbd><kbd>E</kbd> ダイヤルを左右に回す
+        </p>
+      </section>
+    </div>
+  </main>
+</div>
+
+<script>
+// ===== 定数(Arduinoのスケッチと一致させる) =====
+const SERVICE_UUID = '6e400011-b5a3-f393-e0a9-e50e24dcca9e';
+const STATE_UUID   = '6e400012-b5a3-f393-e0a9-e50e24dcca9e'; // Notify: [ボタン, 角度(int16, 0.1度)]
+const COMMAND_UUID = '6e400013-b5a3-f393-e0a9-e50e24dcca9e'; // Write : 表示コマンド
+const DIAL_MAX_DEG = 150;
+
+const BUTTONS = [
+  {label:'左移動',   pin:'D4',  codes:['ArrowLeft','KeyA']},
+  {label:'右移動',   pin:'D5',  codes:['ArrowRight','KeyD']},
+  {label:'低速',     pin:'D6',  codes:['ShiftLeft','ShiftRight']},
+  {label:'決定',     pin:'D7',  codes:['Enter']},
+  {label:'予備',     pin:'D8',  codes:['Space']},
+  {label:'ポーズ',   pin:'D9',  codes:['KeyP']},
+  {label:'タイトルへ', pin:'D10', codes:['Escape']},
+];
+
+// ===== 入力ハブ: ゲーム側はここだけを見る(コントローラーでもキーボードでも同じ形) =====
+const hub = {
+  buttons: 0, angle: 0, source: 'keyboard', listeners: new Set(),
+  set(buttons, angle, source){
+    if (buttons === this.buttons && angle === this.angle && source === this.source) return;
+    this.buttons = buttons; this.angle = angle; this.source = source;
+    this.listeners.forEach(fn => fn(this));
+  },
+  subscribe(fn){ this.listeners.add(fn); return () => this.listeners.delete(fn); }
+};
+window.inputHub = hub;
+
+const ble = {device:null, stateChar:null, cmdChar:null, connected:false, buttons:0, angle:0};
+const kb  = {buttons:0, angle:0, held:new Set()};
+
+// ===== 画面の部品 =====
+const $ = id => document.getElementById(id);
+const chipEls = BUTTONS.map(b => {
+  const d = document.createElement('div');
+  d.className = 'chip';
+  d.innerHTML = `<b>${b.label}</b><span>${b.pin}</span>`;
+  $('btns').appendChild(d);
+  return d;
+});
+(function drawTicks(){
+  const g = $('ticks');
+  for (let deg = -150; deg <= 150; deg += 30){
+    const r = deg * Math.PI / 180, long = deg === 0;
+    const r1 = 134, r2 = long ? 150 : 144;
+    const l = document.createElementNS('http://www.w3.org/2000/svg','line');
+    l.setAttribute('x1', 160 + r1 * Math.sin(r)); l.setAttribute('y1', 160 - r1 * Math.cos(r));
+    l.setAttribute('x2', 160 + r2 * Math.sin(r)); l.setAttribute('y2', 160 - r2 * Math.cos(r));
+    g.appendChild(l);
+  }
+})();
+
+function render(){
+  chipEls.forEach((el, i) => el.classList.toggle('on', (hub.buttons >> i) & 1));
+  $('needle').setAttribute('transform', `rotate(${hub.angle} 160 160)`);
+  $('angleText').textContent = hub.angle.toFixed(1) + '°';
+  $('srcText').textContent = '入力元: ' + (hub.source === 'ble' ? 'コントローラー' : 'キーボード');
+}
+hub.subscribe(render);
+
+function setStatus(kind, text){
+  $('dot').className = 'dot ' + kind;
+  $('statusText').textContent = text;
+}
+function showMsg(t){ $('msg').textContent = t || ''; }
+function setConnectedUI(on){
+  $('connectBtn').textContent = on ? '切断する' : (ble.device ? '再接続する' : 'コントローラーを探す');
+  ['zeroBtn','flashBtn','clearBtn'].forEach(id => $(id).disabled = !on);
+}
+
+// ===== BLE =====
+function onState(e){
+  const dv = e.target.value;
+  if (dv.byteLength < 3) return;
+  ble.buttons = dv.getUint8(0);
+  ble.angle = dv.getInt16(1, true) / 10;
+  recordPacket();
+}
+function onDisconnected(){
+  ble.connected = false; ble.buttons = 0;
+  setStatus('bad', '切断されました');
+  setConnectedUI(false);
+  showMsg('切断されました。ゲーム中なら自動ポーズにします。「再接続する」で戻れます。');
+}
+async function attach(device){
+  setStatus('busy', '接続中…');
+  const server = await device.gatt.connect();
+  const svc = await server.getPrimaryService(SERVICE_UUID);
+  ble.stateChar = await svc.getCharacteristic(STATE_UUID);
+  ble.cmdChar   = await svc.getCharacteristic(COMMAND_UUID);
+  ble.stateChar.addEventListener('characteristicvaluechanged', onState);
+  await ble.stateChar.startNotifications();
+  ble.connected = true;
+  setStatus('ok', '接続済み: ' + (device.name || 'SpaceEncoder'));
+  setConnectedUI(true);
+  showMsg('');
+}
+async function connect(){
+  if (!navigator.bluetooth){
+    showMsg('このブラウザはWeb Bluetoothに対応していません。PCまたはAndroidのChrome/Edgeで開いてください。');
+    return;
+  }
+  try{
+    showMsg('');
+    if (!ble.device){
+      ble.device = await navigator.bluetooth.requestDevice({
+        filters: [{services:[SERVICE_UUID]}, {namePrefix:'SpaceEncoder'}],
+        optionalServices: [SERVICE_UUID]
+      });
+      ble.device.addEventListener('gattserverdisconnected', onDisconnected);
+    }
+    await attach(ble.device);
+  }catch(err){
+    if (err.name === 'NotFoundError'){ setStatus('', '未接続'); return; }   // 選択をキャンセル
+    ble.device = null;
+    setStatus('bad', '接続に失敗しました');
+    setConnectedUI(false);
+    showMsg('接続できませんでした(' + err.message + ')。コントローラーの電源とアドバタイズ中かを確認し、もう一度探してください。');
+  }
+}
+$('connectBtn').addEventListener('click', () => {
+  if (ble.connected) ble.device.gatt.disconnect(); else connect();
+});
+
+// コマンド送信(順番に1つずつ)
+let sendQueue = Promise.resolve();
+function send(bytes){
+  if (!ble.connected) return;
+  const data = new Uint8Array(bytes);
+  sendQueue = sendQueue
+    .then(() => ble.cmdChar.writeValueWithoutResponse
+      ? ble.cmdChar.writeValueWithoutResponse(data)
+      : ble.cmdChar.writeValue(data))
+    .catch(err => showMsg('指令を送れませんでした(' + err.message + ')'));
+}
+const sendDisplay = () => send([0x20, +$('lives').value, +$('power').value]);
+$('lives').addEventListener('input', e => { $('livesOut').textContent = e.target.value; sendDisplay(); });
+$('power').addEventListener('input', e => { $('powerOut').textContent = e.target.value; sendDisplay(); });
+$('zeroBtn').addEventListener('click', () => send([0x10]));
+$('flashBtn').addEventListener('click', () => send([0x21]));
+$('clearBtn').addEventListener('click', () => send([0x22]));
+
+// ===== 通信の統計 =====
+const stamps = [];
+function recordPacket(){
+  stamps.push(performance.now());
+  if (stamps.length > 50) stamps.shift();
+}
+setInterval(() => {
+  const now = performance.now();
+  if (!ble.connected || stamps.length < 2){
+    $('stAvg').textContent = $('stMax').textContent = $('stRate').textContent = '-';
+    return;
+  }
+  const gaps = [];
+  for (let i = 1; i < stamps.length; i++) gaps.push(stamps[i] - stamps[i-1]);
+  $('stAvg').textContent = Math.round(gaps.reduce((a, b) => a + b, 0) / gaps.length);
+  $('stMax').textContent = Math.round(Math.max(...gaps));
+  $('stRate').textContent = stamps.filter(t => now - t <= 1000).length;
+}, 500);
+
+// ===== キーボード代用 =====
+const keyBit = {};
+BUTTONS.forEach((b, i) => b.codes.forEach(c => keyBit[c] = i));
+addEventListener('keydown', e => {
+  if (e.code in keyBit){ kb.buttons |= 1 << keyBit[e.code]; e.preventDefault(); }
+  if (e.code === 'KeyQ' || e.code === 'KeyE') kb.held.add(e.code);
+});
+addEventListener('keyup', e => {
+  if (e.code in keyBit) kb.buttons &= ~(1 << keyBit[e.code]);
+  kb.held.delete(e.code);
+});
+addEventListener('blur', () => { kb.buttons = 0; kb.held.clear(); });
+
+// ===== 毎フレーム: 入力元を選んでハブに流す =====
+let last = performance.now();
+function frame(now){
+  const dt = (now - last) / 1000; last = now;
+  if (kb.held.has('KeyQ')) kb.angle -= 90 * dt;
+  if (kb.held.has('KeyE')) kb.angle += 90 * dt;
+  kb.angle = Math.max(-DIAL_MAX_DEG, Math.min(DIAL_MAX_DEG, kb.angle));
+  if (ble.connected) hub.set(ble.buttons, ble.angle, 'ble');
+  else hub.set(kb.buttons, Math.round(kb.angle * 10) / 10, 'keyboard');
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+render();
+if (!navigator.bluetooth) showMsg('このブラウザはWeb Bluetoothに対応していません(Chrome/Edgeで開いてください)。キーボード入力で画面だけ試せます。');
+</script>
+</body>
+</html>
