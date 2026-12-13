@@ -1,1 +1,356 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Space Encoder</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;background:#080b1a;color:#dfe3f7;font:14px/1.5 "Hiragino Sans","Yu Gothic UI","Noto Sans JP",system-ui,sans-serif;
+  display:flex;flex-direction:column;align-items:center;min-height:100vh}
+header{display:flex;align-items:center;gap:12px;padding:10px 16px;width:100%;max-width:560px;box-sizing:border-box}
+header b{font-size:16px;letter-spacing:.04em}
+#st{margin-left:auto;color:#9aa1c4;font-size:13px}
+#dot{width:9px;height:9px;border-radius:50%;background:#6b7194}
+#dot.ok{background:#4ad19a}#dot.busy{background:#ffb23e}#dot.bad{background:#ff8a5c}
+button{font:inherit;color:#e8eaf6;background:#1a1f3d;border:1px solid #343b6b;border-radius:8px;padding:6px 12px;cursor:pointer}
+button:focus-visible{outline:2px solid #7d93ff;outline-offset:2px}
+canvas{width:min(100%,calc((100vh - 56px) * .75));height:auto;aspect-ratio:3/4;background:#0b0e1f;display:block}
+#msg{color:#ff8a5c;font-size:13px;min-height:1.5em;margin:4px 16px}
+</style>
+</head>
+<body>
+<header>
+  <b>Space Encoder</b>
+  <span id="dot"></span><span id="st">未接続(キーボードで遊べます)</span>
+  <button id="cbtn">コントローラーを探す</button>
+</header>
+<canvas id="cv" width="480" height="640" aria-label="ゲーム画面"></canvas>
+<div id="msg" role="alert"></div>
 
+<script>
+// ============ 設定(バランス調整はここだけ触る) ============
+const CFG = {
+  lives: 3, powerMax: 10, powerStart: 5, powerHit: 0.7, powerKill: 0.5, powerFleeKill: 1,
+  invHit: 1.0, invRespawn: 2.5,
+  speedSlow: 110, speedFast: 340, accelSec: 0.2, slowFactor: 0.4,
+  beamRangeDeg: 75, dialToBeam: 0.5,
+  dpsBase: 18, dpsPerPower: 7, beamWBase: 2, beamWPer: 0.7,
+  playerR: 3.5, bulletHitScale: 0.8, playerY: 584,
+  points: {aim: 100, burst: 150, flee: 300}
+};
+// ステージはデータ。ステージ2・3はここに足すだけ
+const STAGES = [{ name: 'STAGE 1', spawns: [
+  {t:1,  kind:'aim',   x:120, y:110, r:20, hp:90,  stay:9},
+  {t:1,  kind:'aim',   x:360, y:110, r:20, hp:90,  stay:9},
+  {t:7,  kind:'flee',  x:80,  y:90,  r:12, hp:50,  stay:1.2},
+  {t:11, kind:'burst', x:240, y:130, r:30, hp:240, stay:12},
+  {t:18, kind:'aim',   x:90,  y:170, r:18, hp:80,  stay:8},
+  {t:18, kind:'aim',   x:390, y:170, r:18, hp:80,  stay:8},
+  {t:26, kind:'flee',  x:400, y:100, r:12, hp:50,  stay:1.2},
+  {t:28, kind:'burst', x:160, y:120, r:26, hp:180, stay:8},
+  {t:28, kind:'burst', x:320, y:120, r:26, hp:180, stay:8}
+]}];
+const KIND = {aim:'#7d93ff', burst:'#c28bff', flee:'#4ad19a'};
+
+// ============ 共通 ============
+const W = 480, H = 640, $ = id => document.getElementById(id);
+const cv = $('cv'), ctx = cv.getContext('2d');
+const rad = d => d * Math.PI / 180, clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const FONT = '"Hiragino Sans","Yu Gothic UI","Noto Sans JP",sans-serif';
+function tx(s, x, y, size = 16, col = '#dfe3f7', al = 'center', wt = 400){
+  ctx.font = `${wt} ${size}px ${FONT}`; ctx.fillStyle = col; ctx.textAlign = al; ctx.textBaseline = 'middle'; ctx.fillText(s, x, y);
+}
+const circle = (x, y, r) => { ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); };
+function line(x1, y1, x2, y2){ ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); }
+
+// ============ 入力(コントローラー / キーボード) ============
+// ボタンのビット: 0左 1右 2低速 3決定 4予備 5ポーズ 6タイトルへ
+const B = {L:1, R:2, SLOW:4, OK:8, PAUSE:32, BACK:64};
+const UUID = {svc:'6e400011-b5a3-f393-e0a9-e50e24dcca9e', st:'6e400012-b5a3-f393-e0a9-e50e24dcca9e', cmd:'6e400013-b5a3-f393-e0a9-e50e24dcca9e'};
+const ble = {dev:null, cmd:null, on:false, b:0, a:0};
+const kb = {b:0, a:0, held:new Set()};
+const KEYS = {ArrowLeft:0, KeyA:0, ArrowRight:1, KeyD:1, ShiftLeft:2, ShiftRight:2, Enter:3, Space:4, KeyP:5, Escape:6};
+addEventListener('keydown', e => {
+  if (e.code in KEYS){ kb.b |= 1 << KEYS[e.code]; e.preventDefault(); }
+  if (e.code === 'KeyQ' || e.code === 'KeyE') kb.held.add(e.code);
+});
+addEventListener('keyup', e => { if (e.code in KEYS) kb.b &= ~(1 << KEYS[e.code]); kb.held.delete(e.code); });
+addEventListener('blur', () => { kb.b = 0; kb.held.clear(); });
+
+function status(kind, t){ $('dot').className = kind; $('st').textContent = t; }
+let queue = Promise.resolve();
+function send(bytes){
+  if (!ble.on) return;
+  const d = new Uint8Array(bytes);
+  queue = queue.then(() => ble.cmd.writeValueWithoutResponse ? ble.cmd.writeValueWithoutResponse(d) : ble.cmd.writeValue(d)).catch(() => {});
+}
+async function attach(dev){
+  status('busy', '接続中…');
+  const svc = await (await dev.gatt.connect()).getPrimaryService(UUID.svc);
+  const st = await svc.getCharacteristic(UUID.st);
+  ble.cmd = await svc.getCharacteristic(UUID.cmd);
+  st.addEventListener('characteristicvaluechanged', e => {
+    const v = e.target.value; if (v.byteLength < 3) return;
+    ble.b = v.getUint8(0); ble.a = v.getInt16(1, true) / 10;
+  });
+  await st.startNotifications();
+  ble.on = true; status('ok', '接続済み'); $('cbtn').textContent = '切断する'; $('msg').textContent = '';
+}
+$('cbtn').addEventListener('click', async () => {
+  if (ble.on){ ble.dev.gatt.disconnect(); return; }
+  if (!navigator.bluetooth){ $('msg').textContent = 'Web Bluetooth非対応です。Chrome/Edgeで開いてください(キーボードでは遊べます)。'; return; }
+  try{
+    if (!ble.dev){
+      ble.dev = await navigator.bluetooth.requestDevice({filters:[{services:[UUID.svc]}, {namePrefix:'SpaceEncoder'}], optionalServices:[UUID.svc]});
+      ble.dev.addEventListener('gattserverdisconnected', () => {
+        ble.on = false; ble.b = 0; status('bad', '切断されました'); $('cbtn').textContent = '再接続する';
+        $('msg').textContent = 'コントローラーが切断されました。';
+        if (scene === 'play') pause('コントローラーが切断されました');
+      });
+    }
+    await attach(ble.dev);
+  }catch(err){
+    if (err.name === 'NotFoundError'){ status('', '未接続(キーボードで遊べます)'); return; }
+    ble.dev = null; status('bad', '接続に失敗しました'); $('msg').textContent = '接続できませんでした: ' + err.message;
+  }
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden && scene === 'play') pause('タブが非表示になりました'); });
+
+// ============ ゲーム状態 ============
+let scene = 'guide', game = null, angleOffset = 0, prevB = 0, backHeld = 0;
+let dirPrev = 0, held = 0, lastDir = 0;
+const stars = Array.from({length: 70}, () => ({x: Math.random() * W, y: Math.random() * H, s: Math.random() * 1.4 + .4, v: 8 + Math.random() * 22}));
+
+function newGame(si){
+  return {si, t:0, spawned:0, enemies:[], bullets:[], fx:[], score:0, lives:CFG.lives, power:CFG.powerStart,
+    inv:0, hits:0, killed:0, total:STAGES[si].spawns.length, x:W/2, resume:0, hitFlash:0, reason:'', sent:'',
+    beamTh:0, beamW:5, beamLen:900, hitPt:null, result:null};
+}
+function startGame(g){ game = g; scene = 'play'; held = 0; dirPrev = 0; lastDir = 0; }
+function goGuide(){ scene = 'guide'; game = null; angleOffset = 0; send([0x22]); }
+function pause(reason){ if (scene !== 'play') return; scene = 'pause'; game.reason = reason; game.resume = 0; }
+const beamAngle = raw => clamp((raw - angleOffset) * CFG.dialToBeam, -CFG.beamRangeDeg, CFG.beamRangeDeg);
+
+// ============ 更新 ============
+function shoot(g, e, px, py){
+  const base = Math.atan2(py - e.y, px - e.x);                 // 撃った瞬間の自機位置を狙う
+  const n = e.kind === 'burst' ? 5 : 1, sp = e.kind === 'burst' ? 150 : 190;
+  for (let i = 0; i < n; i++){
+    const a = base + (i - (n - 1) / 2) * .17;
+    g.bullets.push({x:e.x, y:e.y, vx:Math.cos(a) * sp, vy:Math.sin(a) * sp, r:5});
+  }
+}
+function kill(g, e){
+  g.enemies.splice(g.enemies.indexOf(e), 1); g.killed++; g.score += CFG.points[e.kind];
+  g.power = Math.min(CFG.powerMax, g.power + (e.kind === 'flee' ? CFG.powerFleeKill : CFG.powerKill));
+  g.fx.push({x:e.x, y:e.y, t:0, r:e.r, c:KIND[e.kind]});
+}
+function finish(kind){
+  const g = game, clear = kind === 'clear';
+  const lifeB = clear ? g.lives * 1000 : 0, hitB = clear ? Math.max(0, 2000 - g.hits * 400) : 0;
+  g.result = {kind, lifeB, hitB, total: g.score + lifeB + hitB};
+  scene = 'result';
+}
+function onHit(g){
+  g.hits++; g.hitFlash = .25; send([0x21]);
+  if (g.power > 1.001){ g.power = Math.max(1, g.power - CFG.powerHit); g.inv = CFG.invHit; }
+  else {
+    g.lives--;
+    if (g.lives <= 0){ finish('over'); return; }
+    g.power = CFG.powerStart; g.inv = CFG.invRespawn; g.bullets = [];
+  }
+}
+function updatePlay(dt, inp, edge){
+  const g = game, S = STAGES[g.si].spawns;
+  g.t += dt;
+  while (g.spawned < S.length && S[g.spawned].t <= g.t){
+    const s = S[g.spawned++];
+    g.enemies.push({...s, hx:s.x, hy:s.y, y:-s.r * 2, st:'enter', stayT:0, fireT:.6 + Math.random() * .6,
+      maxhp:s.hp, hitT:0, dir:s.x < W / 2 ? 1 : -1, ph:Math.random() * 6});
+  }
+  // 自機の移動: 押す長さで加速(チョン押しは微調整)、低速ボタンで減速
+  if (edge & B.L) lastDir = -1;
+  if (edge & B.R) lastDir = 1;
+  const l = inp.b & B.L, r = inp.b & B.R;
+  const d = (l && r) ? lastDir : l ? -1 : r ? 1 : 0;
+  if (d !== dirPrev) held = 0;
+  dirPrev = d; if (d) held += dt;
+  const sp = (CFG.speedSlow + (CFG.speedFast - CFG.speedSlow) * Math.min(held / CFG.accelSec, 1)) * ((inp.b & B.SLOW) ? CFG.slowFactor : 1);
+  g.x = clamp(g.x + d * sp * dt, 16, W - 16);
+  const px = g.x, py = CFG.playerY;
+
+  // 敵: 登場 → 滞在(弾を撃つ) → 退場
+  for (const e of g.enemies){
+    e.hitT = Math.max(0, e.hitT - dt);
+    if (e.st === 'enter'){ e.y += 140 * dt; if (e.y >= e.hy){ e.y = e.hy; e.st = 'stay'; } }
+    else if (e.st === 'stay'){
+      e.stayT += dt;
+      if (e.kind !== 'flee'){
+        e.x = e.hx + Math.sin(e.stayT * .9 + e.ph) * 40;
+        e.fireT -= dt;
+        if (e.fireT <= 0){ shoot(g, e, px, py); e.fireT = e.kind === 'burst' ? 2 : 1.3; }
+      }
+      if (e.stayT >= e.stay) e.st = 'leave';
+    } else {
+      if (e.kind === 'flee'){ e.x += e.dir * 260 * dt; e.y -= 120 * dt; } else e.y -= 160 * dt;
+    }
+  }
+  g.enemies = g.enemies.filter(e => !(e.st === 'leave' && (e.y < -60 || e.x < -60 || e.x > W + 60)));
+  for (const b of g.bullets){ b.x += b.vx * dt; b.y += b.vy * dt; }
+  g.bullets = g.bullets.filter(b => b.x > -20 && b.x < W + 20 && b.y > -20 && b.y < H + 20);
+
+  // ビーム判定: 直線と円の距離。最初に当たる敵にだけダメージ
+  const th = rad(beamAngle(inp.a)), dx = Math.sin(th), dy = -Math.cos(th);
+  const halfW = CFG.beamWBase + CFG.beamWPer * g.power, dps = CFG.dpsBase + CFG.dpsPerPower * g.power;
+  let best = null, bt = 900;
+  for (const e of g.enemies){
+    if (e.y < 0) continue;
+    const vx = e.x - px, vy = e.y - py, along = vx * dx + vy * dy;
+    if (along < 0) continue;
+    const dist = Math.abs(vx * dy - vy * dx), R = e.r + halfW;
+    if (dist > R) continue;
+    const t = Math.max(0, along - Math.sqrt(R * R - dist * dist));
+    if (t < bt){ bt = t; best = e; }
+  }
+  g.beamTh = th; g.beamW = halfW; g.beamLen = bt; g.hitPt = null;
+  if (best){
+    best.hp -= dps * dt; best.hitT = .08; g.hitPt = {x:px + dx * bt, y:py + dy * bt};
+    if (best.hp <= 0) kill(g, best);
+  }
+
+  // 被弾判定: 円と円(自機は小さな判定点だけ)
+  g.inv = Math.max(0, g.inv - dt); g.hitFlash = Math.max(0, g.hitFlash - dt);
+  if (g.inv <= 0){
+    for (const b of g.bullets){
+      if (Math.hypot(b.x - px, b.y - py) < b.r * CFG.bulletHitScale + CFG.playerR){ onHit(g); break; }
+    }
+  }
+  for (const f of g.fx) f.t += dt;
+  g.fx = g.fx.filter(f => f.t < .5);
+
+  if (scene === 'play'){
+    if (g.spawned === S.length && g.enemies.length === 0) finish('clear');
+    const p12 = Math.round(g.power / CFG.powerMax * 12), key = g.lives + ',' + p12;
+    if (key !== g.sent){ g.sent = key; send([0x20, g.lives, p12]); }   // 残機・パワーをLEDマトリクスへ
+  }
+}
+
+// ============ 描画 ============
+function drawGame(){
+  const g = game, px = g.x, py = CFG.playerY;
+  for (const e of g.enemies){
+    circle(e.x, e.y, e.r); ctx.fillStyle = e.hitT > 0 ? 'rgba(255,255,255,.55)' : 'rgba(255,255,255,.06)'; ctx.fill();
+    ctx.strokeStyle = KIND[e.kind]; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.beginPath(); ctx.arc(e.x, e.y, e.r + 7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, e.hp) / e.maxhp);
+    ctx.strokeStyle = '#ff6b5c'; ctx.lineWidth = 3; ctx.stroke();
+  }
+  const dx = Math.sin(g.beamTh), dy = -Math.cos(g.beamTh), ex = px + dx * g.beamLen, ey = py + dy * g.beamLen;
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(255,178,62,.3)'; ctx.lineWidth = g.beamW * 2 + 8; line(px, py, ex, ey);
+  ctx.strokeStyle = '#ffb23e'; ctx.lineWidth = g.beamW * 2; line(px, py, ex, ey);
+  ctx.strokeStyle = '#fff3d6'; ctx.lineWidth = g.beamW * .7; line(px, py, ex, ey);
+  if (g.hitPt && scene === 'play'){
+    ctx.fillStyle = '#fff';
+    for (let i = 0; i < 4; i++){ circle(g.hitPt.x + (Math.random() - .5) * 16, g.hitPt.y + (Math.random() - .5) * 16, 1.2 + Math.random() * 2); ctx.fill(); }
+  }
+  for (const b of g.bullets){ circle(b.x, b.y, b.r); ctx.fillStyle = '#ff6b5c'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke(); }
+  if (!(g.inv > 0 && Math.floor(g.inv * 10) % 2)){
+    circle(px, py, 9); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+    circle(px, py, CFG.playerR); ctx.fillStyle = '#fff'; ctx.fill();
+  }
+  for (const f of g.fx){ circle(f.x, f.y, f.r + f.t * 120); ctx.strokeStyle = f.c; ctx.globalAlpha = 1 - f.t / .5; ctx.lineWidth = 3; ctx.stroke(); ctx.globalAlpha = 1; }
+  // HUD
+  tx(STAGES[g.si].name, 16, 22, 14, '#9aa1c4', 'left');
+  tx(g.score.toLocaleString(), W - 16, 22, 16, '#dfe3f7', 'right', 600);
+  for (let i = 0; i < CFG.lives; i++){
+    circle(24 + i * 20, H - 18, 6);
+    if (i < g.lives){ ctx.fillStyle = '#dfe3f7'; ctx.fill(); } else { ctx.strokeStyle = '#4a517c'; ctx.lineWidth = 1.5; ctx.stroke(); }
+  }
+  tx('パワー ' + Math.floor(g.power), W - 170, H - 18, 12, '#9aa1c4', 'right');
+  ctx.strokeStyle = '#4a517c'; ctx.lineWidth = 1; ctx.strokeRect(W - 160, H - 23, 144, 10);
+  ctx.fillStyle = '#4ad19a'; ctx.fillRect(W - 160, H - 23, 144 * g.power / CFG.powerMax, 10);
+  if (g.hitFlash > 0){ ctx.fillStyle = `rgba(255,107,92,${g.hitFlash})`; ctx.fillRect(0, 0, W, H); }
+}
+function drawGuide(inp){
+  tx('SPACE ENCODER', W / 2, 80, 34, '#fff', 'center', 700);
+  tx('ダイヤルで狙い、ボタンで避ける', W / 2, 118, 15, '#9aa1c4');
+  const rows = ['左・右ボタン  移動(押す長さで速さが変わる)', '低速ボタン  押している間だけゆっくり動く',
+    'ダイヤル  ビームの角度を変える', '被弾するとパワーが下がり、残機を失うこともある'];
+  rows.forEach((s, i) => tx(s, 40, 176 + i * 28, 14, '#dfe3f7', 'left'));
+  const dev = inp.a - angleOffset, ok = Math.abs(dev) < 2;
+  tx('ダイヤルを回して、ビームを真上に合わせてください', W / 2, 330, 14, '#dfe3f7');
+  tx(ok ? '正面に合っています' : `ずれ ${dev > 0 ? '+' : ''}${dev.toFixed(1)}°`, W / 2, 356, 14, ok ? '#4ad19a' : '#ffb23e');
+  const th = rad(beamAngle(inp.a)), px = W / 2, py = 540;
+  ctx.setLineDash([5, 6]); ctx.strokeStyle = '#4a517c'; ctx.lineWidth = 1.5; line(px, py, px, 390); ctx.setLineDash([]);
+  ctx.lineCap = 'round'; ctx.strokeStyle = '#ffb23e'; ctx.lineWidth = 8; line(px, py, px + Math.sin(th) * 150, py - Math.cos(th) * 150);
+  circle(px, py, 9); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+  tx(ok ? '決定ボタンで開始' : '合わせたら決定ボタンで開始', W / 2, 600, 16, '#fff', 'center', 600);
+}
+function overlay(a){ ctx.fillStyle = `rgba(8,11,26,${a})`; ctx.fillRect(0, 0, W, H); }
+function drawPause(){
+  overlay(.72); const g = game;
+  tx('ポーズ中', W / 2, 250, 30, '#fff', 'center', 700);
+  tx(g.reason, W / 2, 292, 14, '#ffb23e');
+  if (g.resume > 0) tx(String(Math.ceil(g.resume)), W / 2, 380, 64, '#fff', 'center', 700);
+  else { tx('決定ボタンで再開', W / 2, 370, 16, '#fff', 'center', 600); tx('タイトルへ戻る: 「タイトルへ」を1秒長押し', W / 2, 410, 13, '#9aa1c4'); }
+}
+function drawResult(){
+  overlay(.8); const g = game, r = g.result, clear = r.kind === 'clear';
+  tx(clear ? 'STAGE CLEAR' : 'GAME OVER', W / 2, 190, 32, clear ? '#4ad19a' : '#ff8a5c', 'center', 700);
+  const rows = [['撃破', `${g.killed} / ${g.total}`], ['被弾回数', String(g.hits)]];
+  if (clear) rows.push(['残機ボーナス', '+' + r.lifeB.toLocaleString()], ['ノーダメージボーナス', '+' + r.hitB.toLocaleString()]);
+  rows.push(['スコア', r.total.toLocaleString()]);
+  rows.forEach(([k, v], i) => {
+    const y = 264 + i * 34, last = i === rows.length - 1;
+    tx(k, 100, y, last ? 18 : 15, '#9aa1c4', 'left'); tx(v, W - 100, y, last ? 22 : 15, '#fff', 'right', last ? 700 : 400);
+  });
+  tx(clear && STAGES[g.si + 1] ? '決定ボタンで次のステージへ' : '決定ボタンでタイトルへ', W / 2, 500, 16, '#fff', 'center', 600);
+}
+function draw(inp){
+  ctx.fillStyle = '#0b0e1f'; ctx.fillRect(0, 0, W, H);
+  const now = performance.now() / 1000;
+  for (const s of stars){ ctx.fillStyle = `rgba(200,210,255,${s.s / 2})`; ctx.fillRect(s.x, (s.y + now * s.v) % H, s.s, s.s); }
+  if (scene === 'guide') drawGuide(inp);
+  else { drawGame(); if (scene === 'pause') drawPause(); if (scene === 'result') drawResult(); }
+  if (backHeld > .05){   // タイトルへ戻る長押しのゲージ
+    ctx.beginPath(); ctx.arc(W - 30, 56, 12, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(backHeld, 1));
+    ctx.strokeStyle = '#ffb23e'; ctx.lineWidth = 3; ctx.stroke(); tx('戻る', W - 30, 78, 11, '#9aa1c4');
+  }
+}
+
+// ============ メインループ ============
+let last = performance.now();
+function frame(now){
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  if (kb.held.has('KeyQ')) kb.a -= 90 * dt;
+  if (kb.held.has('KeyE')) kb.a += 90 * dt;
+  kb.a = clamp(kb.a, -150, 150);
+  const inp = ble.on ? {b:ble.b, a:ble.a} : {b:kb.b, a:kb.a};
+  const edge = inp.b & ~prevB; prevB = inp.b;
+  backHeld = (inp.b & B.BACK) ? backHeld + dt : 0;
+  if (scene !== 'guide' && backHeld >= 1){ backHeld = 0; goGuide(); }
+
+  if (scene === 'guide'){
+    if (edge & B.OK){ angleOffset = inp.a; startGame(newGame(0)); }    // いまのダイヤル位置を正面にする
+  } else if (scene === 'play'){
+    if (edge & B.PAUSE) pause('ポーズ中'); else updatePlay(dt, inp, edge);
+  } else if (scene === 'pause'){
+    const g = game;
+    if (g.resume > 0){ g.resume -= dt; if (g.resume <= 0){ g.resume = 0; scene = 'play'; } }
+    else if (edge & (B.OK | B.PAUSE)) g.resume = 3;                     // 再開は3秒カウントダウン
+  } else if (scene === 'result'){
+    if (edge & B.OK){
+      const g = game;
+      if (g.result.kind === 'clear' && STAGES[g.si + 1]){
+        const n = newGame(g.si + 1); n.lives = g.lives; n.score = g.score; startGame(n);
+      } else goGuide();
+    }
+  }
+  draw(inp);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
