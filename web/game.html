@@ -31,7 +31,7 @@ canvas{width:min(100%,calc((100vh - 56px) * .75));height:auto;aspect-ratio:3/4;b
 <script>
 // ============ 設定(バランス調整はここだけ触る) ============
 const CFG = {
-  lives: 3, powerMax: 10, powerStart: 5, powerHit: 0.7, powerKill: 0.5, powerFleeKill: 1,
+  lives: 3, powerMax: 10, powerStart: 5, powerHit: 2, powerKill: 1, powerFleeKill: 3,
   invHit: 1.0, invRespawn: 2.5,
   speedSlow: 110, speedFast: 340, accelSec: 0.2, slowFactor: 0.4,
   beamRangeDeg: 75, dialToBeam: 0.5,
@@ -275,8 +275,8 @@ function drawGame(){
 function drawGuide(inp){
   tx('SPACE ENCODER', W / 2, 80, 34, '#fff', 'center', 700);
   tx('ダイヤルで狙い、ボタンで避ける', W / 2, 118, 15, '#9aa1c4');
-  const rows = ['左・右ボタン  移動(押す長さで速さが変わる)', '低速ボタン  押している間だけゆっくり動く',
-    'ダイヤル  ビームの角度を変える', '被弾するとパワーが下がり、残機を失うこともある'];
+  const rows = ['左・右ボタン  移動', '低速ボタン  押している間だけゆっくり動く',
+    'ダイヤル  ビームの角度を変える', '被弾するとパワーが下がり、0になると残機を失う'];
   rows.forEach((s, i) => tx(s, 40, 176 + i * 28, 14, '#dfe3f7', 'left'));
   const dev = inp.a - angleOffset, ok = Math.abs(dev) < 2;
   tx('ダイヤルを回して、ビームを真上に合わせてください', W / 2, 330, 14, '#dfe3f7');
