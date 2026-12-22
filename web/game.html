@@ -37,9 +37,10 @@ const CFG = {
   beamRangeDeg: 75, dialToBeam: 0.5,
   dpsBase: 18, dpsPerPower: 7, beamWBase: 2, beamWPer: 0.7,
   playerR: 3.5, bulletHitScale: 0.8, playerY: 584,
-  points: {aim: 100, burst: 150, flee: 300, ring: 250, spiral: 200, rain: 250},
+  points: {aim: 100, burst: 150, flee: 300, ring: 250, spiral: 200, rain: 250, arm: 500, core: 2000},
   rateMax: 2.5,   // 敵が生きている間に、弾の発射が速くなる倍率の上限
-  interval: {aim: 1.3, burst: 2, ring: 2.4, spiral: .12, rain: .22}   // 基本の発射間隔(秒)
+  interval: {aim: 1.3, burst: 2, ring: 2.4, spiral: .12, rain: .22},   // 基本の発射間隔(秒)
+  bossRateMax: 2.6   // ボス第3形態で、時間とともに攻撃が激しくなる倍率の上限
 };
 // ステージはデータ。ステージ2・3はここに足すだけ
 const STAGES = [{ name: 'STAGE 1', spawns: [
@@ -62,8 +63,8 @@ const STAGES = [{ name: 'STAGE 1', spawns: [
   {t:19, kind:'flee',   x:420, y:100, r:12, hp:60,  stay:1.2},
   {t:24, kind:'ring',   x:130, y:140, r:22, hp:220, stay:40, ramp:.12},
   {t:24, kind:'ring',   x:350, y:140, r:22, hp:220, stay:40, ramp:.12}
-]}];
-const KIND = {aim:'#7d93ff', burst:'#c28bff', flee:'#4ad19a', ring:'#ff9ecb', spiral:'#ffd166', rain:'#5ad1e8'};
+]}, { name: 'STAGE 3  BOSS', boss: true, spawns: [] }];
+const KIND = {aim:'#7d93ff', burst:'#c28bff', flee:'#4ad19a', ring:'#ff9ecb', spiral:'#ffd166', rain:'#5ad1e8', arm:'#ff8a5c', core:'#ff5cae'};
 
 // ============ 共通 ============
 const W = 480, H = 640, $ = id => document.getElementById(id);
@@ -138,9 +139,11 @@ const START_STAGE = clamp((+new URLSearchParams(location.search).get('stage') ||
 const stars = Array.from({length: 70}, () => ({x: Math.random() * W, y: Math.random() * H, s: Math.random() * 1.4 + .4, v: 8 + Math.random() * 22}));
 
 function newGame(si){
-  return {si, t:0, spawned:0, enemies:[], bullets:[], fx:[], score:0, lives:CFG.lives, power:CFG.powerStart,
+  const g = {si, t:0, spawned:0, enemies:[], bullets:[], fx:[], score:0, lives:CFG.lives, power:CFG.powerStart,
     inv:0, hits:0, killed:0, total:STAGES[si].spawns.length, x:W/2, resume:0, hitFlash:0, reason:'', sent:'',
-    beamTh:0, beamW:5, beamLen:900, hitPt:null, result:null};
+    beamTh:0, beamW:5, beamLen:900, hitPt:null, result:null, lasers:[], boss:null};
+  if (STAGES[si].boss) initBoss(g);
+  return g;
 }
 function startGame(g){ game = g; scene = 'play'; held = 0; dirPrev = 0; lastDir = 0; }
 function goGuide(){ scene = 'guide'; game = null; angleOffset = 0; send([0x22]); }
@@ -148,6 +151,131 @@ function pause(reason){ if (scene !== 'play') return; scene = 'pause'; game.reas
 const beamAngle = raw => clamp((raw - angleOffset) * CFG.dialToBeam, -CFG.beamRangeDeg, CFG.beamRangeDeg);
 
 // ============ 更新 ============
+// ============ ボス(ステージ3) ============
+const bul = (g, x, y, a, sp, r = 5) => g.bullets.push({x, y, vx:Math.cos(a) * sp, vy:Math.sin(a) * sp, r});
+const fan = (g, x, y, base, n, gap, sp) => { for (let i = 0; i < n; i++) bul(g, x, y, base + (i - (n - 1) / 2) * gap, sp); };
+const ring = (g, x, y, n, sp, rot) => { for (let i = 0; i < n; i++) bul(g, x, y, rot + i * Math.PI * 2 / n, sp); };
+const laser = (g, x, y, ang, warn = .9, dur = .55, w = 7) => g.lasers.push({x, y, ang, t:0, warn, dur, w});   // 予告線 → 発射
+function initBoss(g){
+  g.boss = {phase:1, t:0, t2:0, p3t:0, timer:0, laserT:3.5, done:false, rot:0, tm:{}};
+  const arm = (x, ph) => ({kind:'arm', boss:true, x, y:-70, hx:x, hy:125, r:34, hp:300, maxhp:300, st:'boss', hitT:0, fireT:1.5, n:0, ph, pts:500});
+  g.enemies.push(arm(110, 0), arm(370, 3));
+}
+function bossDown(g, e){
+  const b = g.boss;
+  if (e.kind === 'arm' && b.phase === 1){
+    if (!g.enemies.some(x => x.kind === 'arm')){ b.phase = 'to2'; b.timer = 1.8; g.bullets = []; g.lasers = []; }   // 両腕を倒した
+  } else if (e.kind === 'core' && b.phase === 2){
+    b.phase = 'to3'; b.timer = 3; g.bullets = []; g.lasers = [];                                                  // つかの間の沈黙
+    g.enemies = g.enemies.filter(x => !x.boss);
+  } else if (e.kind === 'core' && b.phase === 3){
+    b.phase = 'end'; b.timer = 1.6; g.bullets = []; g.lasers = [];
+  }
+}
+function updateBoss(g, dt, px, py){
+  const b = g.boss; b.t += dt;
+  const arms = g.enemies.filter(e => e.kind === 'arm'), core = g.enemies.find(e => e.kind === 'core');
+  const aim = (x, y) => Math.atan2(py - y, px - x);
+  if (b.phase === 1){                                   // 第1形態: 両腕。片方を倒すともう片方が激しくなる
+    const rage = arms.length === 1;
+    for (const a of arms){
+      a.y = Math.min(a.hy, a.y + 160 * dt); if (a.y < a.hy) continue;
+      a.x = a.hx + Math.sin(b.t * .8 + a.ph) * 30; a.rate = rage ? 1.8 : 1;
+      a.fireT -= dt;
+      if (a.fireT <= 0){
+        a.n++; fan(g, a.x, a.y, aim(a.x, a.y), rage ? 7 : 3, .2, 170);
+        if (rage && a.n % 2 === 0) ring(g, a.x, a.y, 12, 100, a.n * .3);
+        a.fireT = rage ? .75 : 1.2;
+      }
+    }
+    b.laserT -= dt;
+    if (b.laserT <= 0 && arms.length && arms[0].y >= arms[0].hy){
+      const a = arms[Math.floor(Math.random() * arms.length)], base = aim(a.x, a.y);
+      laser(g, a.x, a.y, base);
+      if (rage){ laser(g, a.x, a.y, base - .3); laser(g, a.x, a.y, base + .3); }
+      b.laserT = rage ? 2.6 : 4.2;
+    }
+  } else if (b.phase === 'to2'){                        // 両腕撃破 → 復活。本体が中央に出現
+    b.timer -= dt;
+    if (b.timer <= 0){
+      b.phase = 2; b.t2 = 0; b.laserT = 3;
+      g.enemies.push({kind:'core', boss:true, x:240, y:-60, hx:240, hy:120, r:30, hp:450, maxhp:450, st:'boss', hitT:0, fireT:1.5, n:0, ph:0, pts:2000});
+      for (const side of [-1, 1]) g.enemies.push({kind:'arm', boss:true, shield:true, side, x:240, y:-60, hx:240, hy:0, r:28, hp:1, maxhp:1, st:'boss', hitT:0, fireT:1.2, n:0, ph:0});
+    }
+  } else if (b.phase === 2 && core){                    // 第2形態: 腕が本体を守りつつ、自機に迫る(腕は倒せない盾)
+    b.t2 += dt; core.y = Math.min(core.hy, core.y + 160 * dt);
+    const ready = core.y >= core.hy;
+    if (ready){
+      core.x = 240 + Math.sin(b.t2 * .5) * 70; core.fireT -= dt;
+      if (core.fireT <= 0){
+        core.n++; ring(g, core.x, core.y, 12, 105, core.n * .25);
+        if (core.n % 2 === 0) fan(g, core.x, core.y, aim(core.x, core.y), 5, .16, 175);
+        core.fireT = 1.6;
+      }
+      b.laserT -= dt;
+      if (b.laserT <= 0){ const base = aim(core.x, core.y); for (const o of [0, .45, -.45]) laser(g, core.x, core.y, base + o); b.laserT = 3.8; }
+    }
+    const dx = px - core.x, dy = py - core.y, d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
+    const dist = 80 + 90 * (.5 + .5 * Math.sin(b.t2 * .5)), lat = 30 + 65 * (.5 + .5 * Math.sin(b.t2 * .9 + 1));   // 近づく距離と、腕の間隔
+    for (const a of arms){
+      a.x = core.x + ux * dist - uy * lat * a.side; a.y = core.y + uy * dist + ux * lat * a.side;
+      a.fireT -= dt;
+      if (ready && a.fireT <= 0){ fan(g, a.x, a.y, aim(a.x, a.y), 3, .22, 185); a.fireT = 1.1; }
+    }
+  } else if (b.phase === 'to3'){                        // 沈黙 → 本体だけが復活
+    b.timer -= dt;
+    if (b.timer <= 0){
+      b.phase = 3; b.p3t = 0; b.tm = {sp:1, ring:1.8, aim:1.4, laser:3};
+      g.enemies.push({kind:'core', boss:true, x:240, y:230, r:30, hp:1000, maxhp:1000, st:'boss', hitT:0, n:0, ph:0, rate:1, pts:3000});
+      g.fx.push({x:240, y:230, t:0, r:30, c:KIND.core});
+    }
+  } else if (b.phase === 3 && core){                    // 第3形態: 本体が飛び回り、時間とともに激しくなる
+    b.p3t += dt;
+    const rate = core.rate = Math.min(CFG.bossRateMax, 1 + b.p3t * .045);
+    core.x = 240 + 190 * Math.sin(b.p3t * .7); core.y = 230 + 130 * Math.sin(b.p3t * 1.1 + 1);
+    const T = b.tm; for (const k in T) T[k] -= dt;
+    if (T.sp <= 0){ b.rot += .3; bul(g, core.x, core.y, b.rot, 125, 4); bul(g, core.x, core.y, b.rot + Math.PI, 125, 4); T.sp = .13 / rate; }
+    if (T.ring <= 0){ core.n++; ring(g, core.x, core.y, 16, 100, core.n * .2); T.ring = 2.4 / rate; }
+    if (T.aim <= 0){ fan(g, core.x, core.y, aim(core.x, core.y), 5, .16, 190); T.aim = 1.7 / rate; }
+    if (T.laser <= 0){
+      const base = aim(core.x, core.y); laser(g, core.x, core.y, base);
+      if (rate > 1.5) for (const o of [-.5, .5]) laser(g, core.x, core.y, base + o);
+      if (rate > 2.2) for (let i = 0; i < 4; i++) laser(g, core.x, core.y, b.p3t + i * Math.PI / 2, 1.1, .6);
+      T.laser = 3.4 / rate;
+    }
+  } else if (b.phase === 'end'){
+    b.timer -= dt; if (b.timer <= 0) b.done = true;
+  }
+}
+function drawBossBack(g){
+  const b = g.boss, core = g.enemies.find(e => e.kind === 'core');
+  ctx.lineWidth = 3;
+  if (b.phase === 1 || b.phase === 'to2'){
+    ctx.beginPath(); ctx.ellipse(240, 40, 230, 120, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(140,90,220,.12)'; ctx.fill(); ctx.strokeStyle = '#6b4fa0'; ctx.stroke();
+    ctx.strokeStyle = 'rgba(140,90,220,.6)';
+    for (const a of g.enemies) if (a.kind === 'arm') line(240, 40, a.x, a.y);
+  } else if (core){
+    for (let i = 0; i < 3; i++){
+      circle(core.x, core.y, 46 + i * 16); ctx.strokeStyle = `rgba(255,92,174,${.35 - i * .1})`;
+      ctx.setLineDash([10, 12]); ctx.lineDashOffset = -b.t * 30 * (i % 2 ? 1 : -1); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    if (b.phase === 2){ ctx.strokeStyle = 'rgba(255,92,174,.4)'; for (const a of g.enemies) if (a.kind === 'arm') line(core.x, core.y, a.x, a.y); }
+  }
+}
+function drawLasers(g){
+  for (const L of g.lasers){
+    const x2 = L.x + Math.cos(L.ang) * 1200, y2 = L.y + Math.sin(L.ang) * 1200;
+    if (L.t < L.warn){ ctx.setLineDash([8, 8]); ctx.strokeStyle = `rgba(255,110,190,${.25 + .5 * L.t / L.warn})`; ctx.lineWidth = 2; line(L.x, L.y, x2, y2); ctx.setLineDash([]); }
+    else {
+      ctx.strokeStyle = 'rgba(255,110,190,.35)'; ctx.lineWidth = L.w * 2 + 12; line(L.x, L.y, x2, y2);
+      ctx.strokeStyle = '#ff6eb8'; ctx.lineWidth = L.w * 2; line(L.x, L.y, x2, y2);
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = L.w * .8; line(L.x, L.y, x2, y2);
+    }
+  }
+}
+
 function shoot(g, e, px, py){
   const add = (a, sp, r = 5) => g.bullets.push({x:e.x, y:e.y, vx:Math.cos(a) * sp, vy:Math.sin(a) * sp, r});
   if (e.kind === 'ring'){                    // 全方位のリング。毎回少し回して隙間をずらす
@@ -165,9 +293,10 @@ function shoot(g, e, px, py){
   }
 }
 function kill(g, e){
-  g.enemies.splice(g.enemies.indexOf(e), 1); g.killed++; g.score += CFG.points[e.kind];
-  g.power = Math.min(CFG.powerMax, g.power + (e.kind === 'flee' ? CFG.powerFleeKill : CFG.powerKill));
+  g.enemies.splice(g.enemies.indexOf(e), 1); g.killed++; g.score += e.pts ?? CFG.points[e.kind];
+  g.power = Math.min(CFG.powerMax, g.power + (e.boss ? 1 : e.kind === 'flee' ? CFG.powerFleeKill : CFG.powerKill));
   g.fx.push({x:e.x, y:e.y, t:0, r:e.r, c:KIND[e.kind]});
+  if (e.boss) bossDown(g, e);
 }
 function finish(kind){
   const g = game, clear = kind === 'clear';
@@ -202,10 +331,12 @@ function updatePlay(dt, inp, edge){
   const sp = (CFG.speedSlow + (CFG.speedFast - CFG.speedSlow) * Math.min(held / CFG.accelSec, 1)) * ((inp.b & B.SLOW) ? CFG.slowFactor : 1);
   g.x = clamp(g.x + d * sp * dt, 16, W - 16);
   const px = g.x, py = CFG.playerY;
+  if (g.boss) updateBoss(g, dt, px, py);
 
   // 敵: 登場 → 滞在(弾を撃つ) → 退場
   for (const e of g.enemies){
     e.hitT = Math.max(0, e.hitT - dt);
+    if (e.boss) continue;
     if (e.st === 'enter'){ e.y += 140 * dt; if (e.y >= e.hy){ e.y = e.hy; e.st = 'stay'; } }
     else if (e.st === 'stay'){
       e.stayT += dt;
@@ -239,7 +370,7 @@ function updatePlay(dt, inp, edge){
   }
   g.beamTh = th; g.beamW = halfW; g.beamLen = bt; g.hitPt = null;
   if (best){
-    best.hp -= dps * dt; best.hitT = .08; g.hitPt = {x:px + dx * bt, y:py + dy * bt};
+    if (!best.shield) best.hp -= dps * dt; best.hitT = .08; g.hitPt = {x:px + dx * bt, y:py + dy * bt};
     if (best.hp <= 0) kill(g, best);
   }
 
@@ -250,11 +381,20 @@ function updatePlay(dt, inp, edge){
       if (Math.hypot(b.x - px, b.y - py) < b.r * CFG.bulletHitScale + CFG.playerR){ onHit(g); break; }
     }
   }
+  for (const L of g.lasers) L.t += dt;
+  g.lasers = g.lasers.filter(L => L.t < L.warn + L.dur);
+  if (g.inv <= 0 && scene === 'play'){          // ボスのビーム: 発射中の線に触れたら被弾
+    for (const L of g.lasers){
+      if (L.t < L.warn) continue;
+      const lx = Math.cos(L.ang), ly = Math.sin(L.ang), vx = px - L.x, vy = py - L.y;
+      if (vx * lx + vy * ly > 0 && Math.abs(vx * ly - vy * lx) < L.w + CFG.playerR){ onHit(g); break; }
+    }
+  }
   for (const f of g.fx) f.t += dt;
   g.fx = g.fx.filter(f => f.t < .5);
 
   if (scene === 'play'){
-    if (g.spawned === S.length && g.enemies.length === 0) finish('clear');
+    if (g.boss ? g.boss.done : (g.spawned === S.length && g.enemies.length === 0)) finish('clear');
     const p12 = Math.round(g.power / CFG.powerMax * 12), key = g.lives + ',' + p12;
     if (key !== g.sent){ g.sent = key; send([0x20, g.lives, p12]); }   // 残機・パワーをLEDマトリクスへ
   }
@@ -263,11 +403,12 @@ function updatePlay(dt, inp, edge){
 // ============ 描画 ============
 function drawGame(){
   const g = game, px = g.x, py = CFG.playerY;
+  if (g.boss) drawBossBack(g);
   for (const e of g.enemies){
     circle(e.x, e.y, e.r); ctx.fillStyle = e.hitT > 0 ? 'rgba(255,255,255,.55)' : 'rgba(255,255,255,.06)'; ctx.fill();
     ctx.strokeStyle = KIND[e.kind]; ctx.lineWidth = 2.5 + Math.min(3, ((e.rate || 1) - 1) * 3); ctx.stroke();   // 激しくなるほど輪郭が太くなる
-    ctx.beginPath(); ctx.arc(e.x, e.y, e.r + 7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, e.hp) / e.maxhp);
-    ctx.strokeStyle = '#ff6b5c'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.beginPath(); ctx.arc(e.x, e.y, e.r + 7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (e.shield ? 1 : Math.max(0, e.hp) / e.maxhp));
+    ctx.strokeStyle = e.shield ? '#8a90b8' : '#ff6b5c'; ctx.lineWidth = 3; ctx.stroke();
   }
   const dx = Math.sin(g.beamTh), dy = -Math.cos(g.beamTh), ex = px + dx * g.beamLen, ey = py + dy * g.beamLen;
   ctx.lineCap = 'round';
@@ -279,11 +420,17 @@ function drawGame(){
     for (let i = 0; i < 4; i++){ circle(g.hitPt.x + (Math.random() - .5) * 16, g.hitPt.y + (Math.random() - .5) * 16, 1.2 + Math.random() * 2); ctx.fill(); }
   }
   for (const b of g.bullets){ circle(b.x, b.y, b.r); ctx.fillStyle = '#ff6b5c'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke(); }
+  drawLasers(g);
   if (!(g.inv > 0 && Math.floor(g.inv * 10) % 2)){
     circle(px, py, 9); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
     circle(px, py, CFG.playerR); ctx.fillStyle = '#fff'; ctx.fill();
   }
   for (const f of g.fx){ circle(f.x, f.y, f.r + f.t * 120); ctx.strokeStyle = f.c; ctx.globalAlpha = 1 - f.t / .5; ctx.lineWidth = 3; ctx.stroke(); ctx.globalAlpha = 1; }
+  if (g.boss){   // 形態の切り替わりの演出
+    const ph = g.boss.phase, msg = ph === 'to2' ? '両腕が復活する…' : ph === 'to3' ? '……' : ph === 'end' ? 'ボス撃破!' : '';
+    if (msg) tx(msg, W / 2, 300, 26, ph === 'end' ? '#4ad19a' : '#ff8ac6', 'center', 700);
+    if (ph === 'to3' && g.boss.timer < 1.2) tx('最終形態', W / 2, 340, 18, '#ff5cae', 'center', 600);
+  }
   // HUD
   tx(STAGES[g.si].name, 16, 22, 14, '#9aa1c4', 'left');
   tx(g.score.toLocaleString(), W - 16, 22, 16, '#dfe3f7', 'right', 600);
@@ -322,8 +469,9 @@ function drawPause(){
 }
 function drawResult(){
   overlay(.8); const g = game, r = g.result, clear = r.kind === 'clear';
-  tx(clear ? 'STAGE CLEAR' : 'GAME OVER', W / 2, 190, 32, clear ? '#4ad19a' : '#ff8a5c', 'center', 700);
-  const rows = [['撃破', `${g.killed} / ${g.total}`], ['被弾回数', String(g.hits)]];
+  const allClear = clear && !STAGES[g.si + 1];
+  tx(allClear ? 'ALL CLEAR' : clear ? 'STAGE CLEAR' : 'GAME OVER', W / 2, 190, 32, clear ? '#4ad19a' : '#ff8a5c', 'center', 700);
+  const rows = [g.boss ? ['ボス', clear ? '撃破' : '未撃破'] : ['撃破', `${g.killed} / ${g.total}`], ['被弾回数', String(g.hits)]];
   if (clear) rows.push(['残機ボーナス', '+' + r.lifeB.toLocaleString()], ['ノーダメージボーナス', '+' + r.hitB.toLocaleString()]);
   rows.push(['スコア', r.total.toLocaleString()]);
   rows.forEach(([k, v], i) => {
