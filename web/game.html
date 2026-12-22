@@ -31,13 +31,15 @@ canvas{width:min(100%,calc((100vh - 56px) * .75));height:auto;aspect-ratio:3/4;b
 <script>
 // ============ 設定(バランス調整はここだけ触る) ============
 const CFG = {
-  lives: 3, powerMax: 10, powerStart: 5, powerHit: 2, powerKill: 1, powerFleeKill: 3,
+  lives: 3, powerMax: 10, powerStart: 5, powerHit: 0.7, powerKill: 0.5, powerFleeKill: 1,
   invHit: 1.0, invRespawn: 2.5,
   speedSlow: 110, speedFast: 340, accelSec: 0.2, slowFactor: 0.4,
   beamRangeDeg: 75, dialToBeam: 0.5,
   dpsBase: 18, dpsPerPower: 7, beamWBase: 2, beamWPer: 0.7,
   playerR: 3.5, bulletHitScale: 0.8, playerY: 584,
-  points: {aim: 100, burst: 150, flee: 300}
+  points: {aim: 100, burst: 150, flee: 300, ring: 250, spiral: 200, rain: 250},
+  rateMax: 2.5,   // 敵が生きている間に、弾の発射が速くなる倍率の上限
+  interval: {aim: 1.3, burst: 2, ring: 2.4, spiral: .12, rain: .22}   // 基本の発射間隔(秒)
 };
 // ステージはデータ。ステージ2・3はここに足すだけ
 const STAGES = [{ name: 'STAGE 1', spawns: [
@@ -50,8 +52,18 @@ const STAGES = [{ name: 'STAGE 1', spawns: [
   {t:26, kind:'flee',  x:400, y:100, r:12, hp:50,  stay:1.2},
   {t:28, kind:'burst', x:160, y:120, r:26, hp:180, stay:8},
   {t:28, kind:'burst', x:320, y:120, r:26, hp:180, stay:8}
+]}, { name: 'STAGE 2', spawns: [
+  // ramp: 生きている1秒ごとに発射速度が上がる割合。放置すると弾が溜まって逃げ場がなくなる
+  // sway: 左右に揺れる幅(省略は40)
+  {t:1,  kind:'ring',   x:240, y:110, r:26, hp:260, stay:40, ramp:.10, sway:0},
+  {t:7,  kind:'spiral', x:90,  y:80,  r:18, hp:170, stay:40, ramp:.06},
+  {t:7,  kind:'spiral', x:390, y:80,  r:18, hp:170, stay:40, ramp:.06},
+  {t:15, kind:'rain',   x:240, y:60,  r:16, hp:200, stay:40, ramp:.08},
+  {t:19, kind:'flee',   x:420, y:100, r:12, hp:60,  stay:1.2},
+  {t:24, kind:'ring',   x:130, y:140, r:22, hp:220, stay:40, ramp:.12},
+  {t:24, kind:'ring',   x:350, y:140, r:22, hp:220, stay:40, ramp:.12}
 ]}];
-const KIND = {aim:'#7d93ff', burst:'#c28bff', flee:'#4ad19a'};
+const KIND = {aim:'#7d93ff', burst:'#c28bff', flee:'#4ad19a', ring:'#ff9ecb', spiral:'#ffd166', rain:'#5ad1e8'};
 
 // ============ 共通 ============
 const W = 480, H = 640, $ = id => document.getElementById(id);
@@ -97,7 +109,8 @@ async function attach(dev){
   await st.startNotifications();
   ble.on = true; status('ok', '接続済み'); $('cbtn').textContent = '切断する'; $('msg').textContent = '';
 }
-$('cbtn').addEventListener('click', async () => {
+$('cbtn').addEventListener('click', async ev => {
+  ev.currentTarget.blur();   // Enter/Spaceがボタンに奪われないようにする
   if (ble.on){ ble.dev.gatt.disconnect(); return; }
   if (!navigator.bluetooth){ $('msg').textContent = 'Web Bluetooth非対応です。Chrome/Edgeで開いてください(キーボードでは遊べます)。'; return; }
   try{
@@ -120,6 +133,8 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && sce
 // ============ ゲーム状態 ============
 let scene = 'guide', game = null, angleOffset = 0, prevB = 0, backHeld = 0;
 let dirPrev = 0, held = 0, lastDir = 0;
+// 調整用: game.html?stage=2 でステージ2から始められる
+const START_STAGE = clamp((+new URLSearchParams(location.search).get('stage') || 1) - 1, 0, STAGES.length - 1);
 const stars = Array.from({length: 70}, () => ({x: Math.random() * W, y: Math.random() * H, s: Math.random() * 1.4 + .4, v: 8 + Math.random() * 22}));
 
 function newGame(si){
@@ -134,11 +149,19 @@ const beamAngle = raw => clamp((raw - angleOffset) * CFG.dialToBeam, -CFG.beamRa
 
 // ============ 更新 ============
 function shoot(g, e, px, py){
-  const base = Math.atan2(py - e.y, px - e.x);                 // 撃った瞬間の自機位置を狙う
-  const n = e.kind === 'burst' ? 5 : 1, sp = e.kind === 'burst' ? 150 : 190;
-  for (let i = 0; i < n; i++){
-    const a = base + (i - (n - 1) / 2) * .17;
-    g.bullets.push({x:e.x, y:e.y, vx:Math.cos(a) * sp, vy:Math.sin(a) * sp, r:5});
+  const add = (a, sp, r = 5) => g.bullets.push({x:e.x, y:e.y, vx:Math.cos(a) * sp, vy:Math.sin(a) * sp, r});
+  if (e.kind === 'ring'){                    // 全方位のリング。毎回少し回して隙間をずらす
+    const n = 14; e.rot = (e.rot || 0) + .21;
+    for (let i = 0; i < n; i++) add(e.rot + i * Math.PI * 2 / n, 95);
+  } else if (e.kind === 'spiral'){           // 2本の渦。弾が溜まるほど隙間が狭くなる
+    e.rot = (e.rot || 0) + .35;
+    add(e.rot, 120, 4); add(e.rot + Math.PI, 120, 4);
+  } else if (e.kind === 'rain'){             // 横幅いっぱいのランダムな位置から降る弾
+    g.bullets.push({x:20 + Math.random() * (W - 40), y:e.y, vx:0, vy:110, r:4});
+  } else {                                   // aim / burst: 撃った瞬間の自機位置を狙う
+    const base = Math.atan2(py - e.y, px - e.x);
+    const n = e.kind === 'burst' ? 5 : 1, sp = e.kind === 'burst' ? 150 : 190;
+    for (let i = 0; i < n; i++) add(base + (i - (n - 1) / 2) * .17, sp);
   }
 }
 function kill(g, e){
@@ -187,9 +210,10 @@ function updatePlay(dt, inp, edge){
     else if (e.st === 'stay'){
       e.stayT += dt;
       if (e.kind !== 'flee'){
-        e.x = e.hx + Math.sin(e.stayT * .9 + e.ph) * 40;
+        e.x = e.hx + Math.sin(e.stayT * .9 + e.ph) * (e.sway ?? 40);
+        e.rate = Math.min(CFG.rateMax, 1 + e.stayT * (e.ramp || 0));   // 倒すのが遅いほど弾が増える
         e.fireT -= dt;
-        if (e.fireT <= 0){ shoot(g, e, px, py); e.fireT = e.kind === 'burst' ? 2 : 1.3; }
+        if (e.fireT <= 0){ shoot(g, e, px, py); e.fireT = Math.max(.08, (e.iv || CFG.interval[e.kind]) / e.rate); }
       }
       if (e.stayT >= e.stay) e.st = 'leave';
     } else {
@@ -241,7 +265,7 @@ function drawGame(){
   const g = game, px = g.x, py = CFG.playerY;
   for (const e of g.enemies){
     circle(e.x, e.y, e.r); ctx.fillStyle = e.hitT > 0 ? 'rgba(255,255,255,.55)' : 'rgba(255,255,255,.06)'; ctx.fill();
-    ctx.strokeStyle = KIND[e.kind]; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.strokeStyle = KIND[e.kind]; ctx.lineWidth = 2.5 + Math.min(3, ((e.rate || 1) - 1) * 3); ctx.stroke();   // 激しくなるほど輪郭が太くなる
     ctx.beginPath(); ctx.arc(e.x, e.y, e.r + 7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, e.hp) / e.maxhp);
     ctx.strokeStyle = '#ff6b5c'; ctx.lineWidth = 3; ctx.stroke();
   }
@@ -275,9 +299,10 @@ function drawGame(){
 function drawGuide(inp){
   tx('SPACE ENCODER', W / 2, 80, 34, '#fff', 'center', 700);
   tx('ダイヤルで狙い、ボタンで避ける', W / 2, 118, 15, '#9aa1c4');
-  const rows = ['左・右ボタン  移動', '低速ボタン  押している間だけゆっくり動く',
-    'ダイヤル  ビームの角度を変える', '被弾するとパワーが下がり、0になると残機を失う'];
+  const rows = ['左・右ボタン  移動(押す長さで速さが変わる)', '低速ボタン  押している間だけゆっくり動く',
+    'ダイヤル  ビームの角度を変える', '被弾するとパワーが下がり、残機を失うこともある'];
   rows.forEach((s, i) => tx(s, 40, 176 + i * 28, 14, '#dfe3f7', 'left'));
+  tx('キー: ←→移動  Shift低速  Q/Eダイヤル  Enter決定  Pポーズ  Escタイトルへ', W / 2, 298, 12, '#6b7194');
   const dev = inp.a - angleOffset, ok = Math.abs(dev) < 2;
   tx('ダイヤルを回して、ビームを真上に合わせてください', W / 2, 330, 14, '#dfe3f7');
   tx(ok ? '正面に合っています' : `ずれ ${dev > 0 ? '+' : ''}${dev.toFixed(1)}°`, W / 2, 356, 14, ok ? '#4ad19a' : '#ffb23e');
@@ -326,13 +351,14 @@ function frame(now){
   if (kb.held.has('KeyQ')) kb.a -= 90 * dt;
   if (kb.held.has('KeyE')) kb.a += 90 * dt;
   kb.a = clamp(kb.a, -150, 150);
-  const inp = ble.on ? {b:ble.b, a:ble.a} : {b:kb.b, a:kb.a};
+  // コントローラーとキーボードを合成(接続中でも両方効く)。Q/Eはダイヤルの角度に加算される
+  const inp = {b:(ble.on ? ble.b : 0) | kb.b, a:clamp((ble.on ? ble.a : 0) + kb.a, -150, 150)};
   const edge = inp.b & ~prevB; prevB = inp.b;
   backHeld = (inp.b & B.BACK) ? backHeld + dt : 0;
   if (scene !== 'guide' && backHeld >= 1){ backHeld = 0; goGuide(); }
 
   if (scene === 'guide'){
-    if (edge & B.OK){ angleOffset = inp.a; startGame(newGame(0)); }    // いまのダイヤル位置を正面にする
+    if (edge & B.OK){ angleOffset = inp.a; startGame(newGame(START_STAGE)); }    // いまのダイヤル位置を正面にする
   } else if (scene === 'play'){
     if (edge & B.PAUSE) pause('ポーズ中'); else updatePlay(dt, inp, edge);
   } else if (scene === 'pause'){
@@ -343,7 +369,7 @@ function frame(now){
     if (edge & B.OK){
       const g = game;
       if (g.result.kind === 'clear' && STAGES[g.si + 1]){
-        const n = newGame(g.si + 1); n.lives = g.lives; n.score = g.score; startGame(n);
+        const n = newGame(g.si + 1); n.lives = g.lives; n.score = g.score; n.power = g.power; startGame(n);
       } else goGuide();
     }
   }
