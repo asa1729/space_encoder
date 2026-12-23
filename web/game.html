@@ -41,7 +41,8 @@ const CFG = {
   rateMax: 2.5,   // 敵が生きている間に、弾の発射が速くなる倍率の上限
   interval: {aim: 1.3, burst: 2, ring: 2.4, spiral: .12, rain: .22},   // 基本の発射間隔(秒)
   bossRateMax: 2.6,   // ボス第3形態で、時間とともに攻撃が激しくなる倍率の上限
-  volume: .5          // 効果音の音量(0〜1)。Mキーでミュート
+  volume: .5,         // 効果音の音量(0〜1)
+  bgmVolume: .35      // BGMの音量(0〜1)。Mキーで効果音とBGMをミュート
 };
 // ステージはデータ。ステージ2・3はここに足すだけ
 const STAGES = [{ name: 'STAGE 1', spawns: [
@@ -87,7 +88,7 @@ const kb = {b:0, a:0, held:new Set()};
 const KEYS = {ArrowLeft:0, KeyA:0, ArrowRight:1, KeyD:1, ShiftLeft:2, ShiftRight:2, Enter:3, Space:4, KeyP:5, Escape:6};
 addEventListener('keydown', e => {
   audio();   // 最初のキー操作で音を有効にする
-  if (e.code === 'KeyM' && !e.repeat) muted = !muted;
+  if (e.code === 'KeyM' && !e.repeat){ muted = !muted; bgmApplyGain(); }
   if (e.code in KEYS){ kb.b |= 1 << KEYS[e.code]; e.preventDefault(); }
   if (e.code === 'KeyQ' || e.code === 'KeyE') kb.held.add(e.code);
 });
@@ -303,16 +304,33 @@ function audio(){   // ブラウザの仕様で、最初のキー操作かクリ
   if (actx.state === 'suspended') actx.resume();
   return actx;
 }
+function ensureNoise(a){
+  if (!noiseBuf){
+    noiseBuf = a.createBuffer(1, a.sampleRate, a.sampleRate);
+    const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  return noiseBuf;
+}
+// 被弾音: 音程が一気に落ちる「ビュン」と、ざらつくノイズ。残機を失うときは低く長い
+function zap(lost = false){
+  if (muted) return;
+  const a = audio(); if (!a || a.state !== 'running') return;
+  const t = a.currentTime, dur = lost ? .75 : .26, vol = CFG.volume * (lost ? 1 : .75);
+  const o = a.createOscillator(); o.type = 'sawtooth';
+  o.frequency.setValueAtTime(lost ? 360 : 640, t); o.frequency.exponentialRampToValueAtTime(lost ? 45 : 110, t + dur);
+  const og = a.createGain(); og.gain.setValueAtTime(vol * .5, t); og.gain.exponentialRampToValueAtTime(.001, t + dur);
+  o.connect(og); og.connect(a.destination); o.start(t); o.stop(t + dur);
+  const n = a.createBufferSource(); n.buffer = ensureNoise(a);
+  const hp = a.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.setValueAtTime(1200, t);
+  const ng = a.createGain(); ng.gain.setValueAtTime(vol * .6, t); ng.gain.exponentialRampToValueAtTime(.001, t + dur * .6);
+  n.connect(hp); hp.connect(ng); ng.connect(a.destination); n.start(t); n.stop(t + dur);
+}
 // 破裂音: ノイズを低域へ絞りながら減衰させ、低いドン、という音を重ねる。大きい敵ほど低く長い
 function boom(size = 20, big = false, delay = 0){
   if (muted) return;
   const a = audio(); if (!a || a.state !== 'running') return;
   const t = a.currentTime + delay, dur = big ? 1.1 : .28 + size / 160, vol = CFG.volume * (big ? 1 : .8);
-  if (!noiseBuf){
-    noiseBuf = a.createBuffer(1, a.sampleRate, a.sampleRate);
-    const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-  }
-  const n = a.createBufferSource(); n.buffer = noiseBuf;
+  const n = a.createBufferSource(); n.buffer = ensureNoise(a);
   const lp = a.createBiquadFilter(); lp.type = 'lowpass';
   lp.frequency.setValueAtTime(big ? 2600 : 3600, t); lp.frequency.exponentialRampToValueAtTime(160, t + dur);
   const ng = a.createGain(); ng.gain.setValueAtTime(vol, t); ng.gain.exponentialRampToValueAtTime(.001, t + dur);
@@ -321,6 +339,183 @@ function boom(size = 20, big = false, delay = 0){
   o.frequency.setValueAtTime(big ? 120 : 170 - size, t); o.frequency.exponentialRampToValueAtTime(38, t + dur * .8);
   const og = a.createGain(); og.gain.setValueAtTime(vol * .9, t); og.gain.exponentialRampToValueAtTime(.001, t + dur * .8);
   o.connect(og); og.connect(a.destination); o.start(t); o.stop(t + dur);
+}
+
+// ============ BGM(Web Audioで合成。曲は下のデータだけで決まる) ============
+// 1小節=16ステップ。prog=コード進行[ベース音のMIDI番号, 種類]、mel=メロディ(8小節)[[ステップ, 音階の度数]]、
+// arp=アルペジオ(コードの音の番号。-1は休み)、bass=ベース(半音のずれ。nullは休み)、kick/snare/hat=ドラム。
+// lv=その楽器が入る強さ(0から)。ゲームの状況で強さが上がると、楽器が増える
+const MAJ = [0,2,4,5,7,9,11], MIN = [0,2,3,5,7,8,10], HARM = [0,2,3,5,7,8,11];
+const CHORD = {maj7:[0,4,7,11], m7:[0,3,7,10], dom:[0,4,7,10]};
+const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+const TRACKS = {
+  // 1面: 宇宙を駆ける爽やかなDメジャー。4つ打ちで軽快に進む
+  stage1: { bpm:126, key:62, scale:MAJ, prog:[[50,'maj7'],[47,'m7'],[43,'maj7'],[45,'dom']],
+    mel:[[[0,4],[4,6],[6,7],[8,9],[12,7]], [[0,5],[4,7],[6,9],[8,8],[12,7]], [[0,7],[4,5],[6,7],[8,10],[12,9]], [[0,8],[4,6],[8,4],[10,6],[12,8]],
+         [[0,9],[4,11],[6,9],[8,7],[12,9]], [[0,9],[4,11],[6,9],[8,8],[12,7]], [[0,10],[4,9],[6,7],[8,5],[10,7],[12,9]], [[0,11],[2,10],[4,9],[6,8],[8,6],[12,8]]],
+    arp:[0,-1,1,-1,2,-1,3,-1,4,-1,3,-1,2,-1,1,-1], bass:[0,null,0,null,0,null,12,null,0,null,0,null,0,null,12,null], bassLen:1.6,
+    kick:[1,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0], snare:[0,0,0,0,1,0,0,0,0,0,0,0,1,0,0,0], hat:[0,0,1,0,0,0,1,0,0,0,1,0,0,0,1,0],
+    arpType:'triangle', arpVol:.22, leadType:'triangle', leadVol:.30, leadLp:4200,
+    lv:{pad:0,arp:0,bass:0,kick:0,snare:0,hat:0,lead:0,hat16:1,lead8:1} },
+  // 2面: 疾走感のあるAマイナー。16分のベースが転がり、メロディは高く伸びる
+  stage2: { bpm:142, key:69, scale:MIN, prog:[[45,'m7'],[41,'maj7'],[48,'maj7'],[43,'dom']],
+    mel:[[[0,4],[3,2],[6,4],[8,7],[12,4]], [[0,5],[3,4],[6,2],[8,4],[12,5]], [[0,4],[3,7],[6,4],[8,2],[12,4]], [[0,3],[3,1],[6,3],[8,6],[12,3]],
+         [[0,7],[2,6],[4,4],[8,6],[12,7]], [[0,9],[3,7],[6,5],[8,7],[12,9]], [[0,9],[3,7],[6,4],[8,7],[12,9]], [[0,8],[2,6],[4,3],[8,1],[10,3],[12,6]]],
+    arp:[0,1,2,3,4,3,2,1,0,1,2,3,4,5,4,3], bass:[0,0,12,0,0,12,0,0,0,0,12,0,0,12,0,12], bassLen:1.1,
+    kick:[1,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0], kick2:[0,0,0,1,0,0,0,0,0,0,0,1,0,0,0,0],
+    snare:[0,0,0,0,1,0,0,0,0,0,0,0,1,0,0,0], hat:[1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0],
+    arpType:'square', arpVol:.075, leadType:'sawtooth', leadVol:.12, leadLp:3200,
+    lv:{pad:0,arp:0,bass:0,kick:0,snare:0,hat:0,lead:0,kick2:0,hat16:1,lead8:1} },
+  // ボス第1形態: 重く不穏なEマイナー。腕を片方倒すと(強さ1)ドラムが増えて攻め立てる
+  boss1: { bpm:150, key:64, scale:MIN, prog:[[40,'m7'],[48,'maj7'],[50,'dom'],[47,'dom']],
+    mel:[[[0,7],[2,7],[4,9],[6,7],[8,6],[12,4]], [[0,5],[2,5],[4,7],[6,5],[8,4],[12,2]], [[0,6],[2,6],[4,8],[6,6],[8,4],[12,6]], [[0,4],[2,4],[4,8],[6,4],[8,3],[10,4],[12,8],[14,11]],
+         [[0,9],[3,8],[6,7],[8,9],[12,11]], [[0,10],[3,9],[6,7],[8,9],[12,10]], [[0,10],[3,8],[6,10],[8,12],[12,10]], [[0,11],[2,8],[4,11],[6,8],[8,11],[10,14],[12,11],[14,8]]],
+    arp:[0,-1,2,-1,1,-1,3,-1,0,-1,2,-1,1,-1,3,2], bass:[0,null,0,null,0,0,null,0,0,null,0,null,0,0,12,null], bassLen:.9,
+    kick:[1,0,0,1,0,0,1,0,1,0,0,0,0,0,1,0], kick2:[0,1,0,0,0,0,0,1,0,1,0,0,0,0,0,0],
+    snare:[0,0,0,0,1,0,0,0,0,0,0,0,1,0,0,1], hat:[1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0],
+    arpType:'square', arpVol:.07, leadType:'square', leadVol:.10, leadLp:2400,
+    lv:{pad:0,arp:0,bass:0,kick:0,snare:0,hat:0,lead:0,kick2:1,hat16:1} },
+  // ボス第2形態: 壮大で神秘的なDマイナー。ゆったりしたドラムの上で、16分のアルペジオが渦を巻く
+  boss2: { bpm:132, key:62, scale:MIN, prog:[[50,'m7'],[46,'maj7'],[53,'maj7'],[48,'dom']],
+    mel:[[[0,4],[6,7],[8,9],[12,8]], [[0,7],[6,5],[8,7],[12,9]], [[0,11],[6,9],[8,7],[12,9]], [[0,8],[4,6],[8,4],[12,6]],
+         [[0,11],[6,10],[8,9],[12,7]], [[0,9],[6,10],[8,12],[12,10]], [[0,13],[6,11],[8,9],[12,11]], [[0,12],[4,11],[8,10],[10,8],[12,6]]],
+    arp:[0,1,2,3,4,5,4,3,2,1,2,3,4,5,6,5], bass:[0,null,null,null,null,null,null,null,12,null,null,null,null,null,7,null], bassLen:5,
+    kick:[1,0,0,0,0,0,1,0,0,0,1,0,0,0,0,0], snare:[0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0], hat:[1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0],
+    arpType:'triangle', arpVol:.2, leadType:'sawtooth', leadVol:.13, leadLp:2800,
+    lv:{pad:0,arp:0,bass:0,kick:0,snare:0,hat:0,lead:0,lead8:0} },
+  // ボス第3形態: 最終決戦。Aのハーモニックマイナーで、最速の16分が走り続ける。本体が激しくなるほど(強さ0→2)楽器が増える
+  boss3: { bpm:168, key:57, scale:HARM, prog:[[45,'m7'],[41,'maj7'],[50,'m7'],[52,'dom']],
+    mel:[[[0,7],[2,9],[4,7],[6,4],[8,7],[10,9],[12,11],[14,9]], [[0,9],[2,10],[4,9],[6,5],[8,9],[10,10],[12,12],[14,10]],
+         [[0,10],[2,9],[4,7],[6,9],[8,10],[10,12],[12,10],[14,9]], [[0,11],[2,13],[4,11],[6,8],[8,11],[10,13],[12,11],[14,6]],
+         [[0,14],[3,11],[6,14],[8,11],[11,9],[14,11]], [[0,12],[3,10],[6,12],[8,10],[11,9],[14,10]],
+         [[0,10],[3,12],[6,14],[8,12],[11,10],[14,9]], [[0,13],[2,11],[4,8],[6,11],[8,13],[10,15],[12,13],[14,11]]],
+    arp:[0,2,4,2,5,2,4,2,1,3,5,3,6,3,5,3], bass:[0,0,12,0,0,0,12,0,0,0,12,0,0,12,0,12], bassLen:.9,
+    kick:[1,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0], kick2:[0,0,1,0,0,0,1,0,0,0,1,0,0,0,1,0],
+    snare:[0,0,0,0,1,0,0,0,0,0,0,0,1,0,0,1], hat:[0,0,1,0,0,0,1,0,0,0,1,0,0,0,1,0],
+    arpType:'sawtooth', arpVol:.07, leadType:'sawtooth', leadVol:.12, leadLp:4800,
+    lv:{pad:0,arp:0,bass:0,kick:0,snare:0,hat:0,lead:0,hat16:1,kick2:1,lead8:2} }
+};
+TRACKS.title = {...TRACKS.stage1, bpm:92, lv:{pad:0,arp:0,lead:0,bass:0}};   // タイトル: 1面の曲をゆっくり、ドラムなしで
+
+const bgm = {rig:null, name:null, level:0, step:0, next:0, timer:0, paused:false, resync:false};
+let impulse = null;
+function bgmVol(){ return muted ? 0 : CFG.bgmVolume; }
+function bgmApplyGain(){   // ミュート・ポーズの切り替えを音量へ反映(ポーズ中は小さく鳴らす)
+  const a = actx, r = bgm.rig; if (!a || !r) return;
+  r.master.gain.cancelScheduledValues(a.currentTime);
+  r.master.gain.setTargetAtTime(bgmVol() * (bgm.paused ? .3 : 1), a.currentTime, .06);
+}
+function buildRig(a, T){   // 曲ごとの出力系統: 楽器ごとのバス → ディレイ(宇宙っぽい反響)とリバーブ → マスター
+  const master = a.createGain(); master.gain.value = 0; master.connect(a.destination);
+  const fxIn = a.createGain();
+  const dl = a.createDelay(2); dl.delayTime.value = 60 / T.bpm * .75;
+  const fb = a.createGain(); fb.gain.value = .38;
+  const dlp = a.createBiquadFilter(); dlp.type = 'lowpass'; dlp.frequency.value = 2600;
+  const dw = a.createGain(); dw.gain.value = .5;
+  fxIn.connect(dl); dl.connect(dlp); dlp.connect(fb); fb.connect(dl); dlp.connect(dw); dw.connect(master);
+  if (!impulse){
+    const len = Math.floor(a.sampleRate * 1.8); impulse = a.createBuffer(2, len, a.sampleRate);
+    for (let c = 0; c < 2; c++){ const d = impulse.getChannelData(c); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6); }
+  }
+  const cv = a.createConvolver(); cv.buffer = impulse; const rw = a.createGain(); rw.gain.value = .45;
+  fxIn.connect(cv); cv.connect(rw); rw.connect(master);
+  const mk = (vol, send) => { const g = a.createGain(); g.gain.value = vol; g.connect(master);
+    if (send){ const s = a.createGain(); s.gain.value = send; g.connect(s); s.connect(fxIn); } return g; };
+  return {master, bus:{pad:mk(.5, .5), arp:mk(1, .5), lead:mk(1, .4), bass:mk(1, 0), kick:mk(1, 0), snare:mk(.9, .3), hat:mk(.5, .1)}};
+}
+function voice(a, dest, type, midi, t, dur, vol, atk, rel, lp, det = 0){   // 1音: 波形→(ローパス)→立ち上がり・減衰
+  const o = a.createOscillator(); o.type = type; o.frequency.value = mtof(midi); o.detune.value = det;
+  const g = a.createGain(), end = t + dur; atk = Math.min(atk, dur * .5);
+  g.gain.setValueAtTime(.0001, t); g.gain.linearRampToValueAtTime(vol, t + atk);
+  g.gain.setValueAtTime(vol, Math.max(t + atk, end - rel)); g.gain.exponentialRampToValueAtTime(.0001, end + .02);
+  if (lp){ const f = a.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = lp; o.connect(f); f.connect(g); } else o.connect(g);
+  g.connect(dest); o.start(t); o.stop(end + .05);
+}
+function drumKick(a, d, t){
+  const o = a.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(165, t); o.frequency.exponentialRampToValueAtTime(42, t + .13);
+  const g = a.createGain(); g.gain.setValueAtTime(.9, t); g.gain.exponentialRampToValueAtTime(.001, t + .26);
+  o.connect(g); g.connect(d); o.start(t); o.stop(t + .3);
+}
+function drumNoise(a, d, t, dur, type, freq, vol){
+  const n = a.createBufferSource(); n.buffer = ensureNoise(a);
+  const f = a.createBiquadFilter(); f.type = type; f.frequency.value = freq;
+  const g = a.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.001, t + dur);
+  n.connect(f); f.connect(g); g.connect(d); n.start(t, Math.random() * .4); n.stop(t + dur + .02);
+}
+function bgmStep(a, T, B, step, t){
+  const sd = 60 / T.bpm / 4, bar = Math.floor(step / 16), s = step % 16, lv = bgm.level;
+  const on = k => T.lv[k] !== undefined && lv >= T.lv[k];
+  const [root, type] = T.prog[bar % T.prog.length], tones = CHORD[type];
+  if (s === 0 && on('pad'))   // 和音のパッド: 少しずらした2本のノコギリ波で広がりを出す
+    for (const m of [root + tones[1], root + tones[2], root + tones[3], root + 12]){
+      voice(a, B.pad, 'sawtooth', m, t, sd * 16 + .3, .07, .5, .6, 1100, -7);
+      voice(a, B.pad, 'sawtooth', m, t, sd * 16 + .3, .07, .5, .6, 1100, 7);
+    }
+  if (on('arp') && T.arp[s] >= 0){
+    const ext = tones.concat(tones.map(x => x + 12));
+    voice(a, B.arp, T.arpType, root + 12 + ext[T.arp[s]], t, sd * 1.8, T.arpVol, .004, sd * 1.6, 3000);
+  }
+  const bv = T.bass[s];
+  if (bv !== null && on('bass')){
+    voice(a, B.bass, 'sawtooth', root + bv, t, sd * T.bassLen, .2, .004, sd * .8, 700);
+    voice(a, B.bass, 'sine', root + bv - 12, t, sd * T.bassLen, .3, .004, sd * .8, 0);
+  }
+  if (on('kick') && T.kick[s]) drumKick(a, B.kick, t);
+  if (on('kick2') && T.kick2 && T.kick2[s]) drumKick(a, B.kick, t);
+  if (on('snare') && T.snare[s]){ drumNoise(a, B.snare, t, .16, 'bandpass', 1900, .5); voice(a, B.snare, 'triangle', 55, t, .1, .25, .001, .09, 0); }
+  if (on('hat') && T.hat[s]) drumNoise(a, B.hat, t, .045, 'highpass', 7500, .6);
+  else if (on('hat16')) drumNoise(a, B.hat, t, .03, 'highpass', 8500, .3);
+  if (on('lead') || on('lead8')){
+    const m = T.mel[bar % T.mel.length], k = m.findIndex(p => p[0] === s);
+    if (k >= 0){
+      const d = m[k][1], note = T.key + T.scale[((d % 7) + 7) % 7] + 12 * Math.floor(d / 7);
+      const len = sd * Math.min((m[k + 1] ? m[k + 1][0] : 16) - s, 8) * .94;
+      if (on('lead')){ voice(a, B.lead, T.leadType, note, t, len, T.leadVol, .01, .12, T.leadLp, -6); voice(a, B.lead, T.leadType, note, t, len, T.leadVol, .01, .12, T.leadLp, 6); }
+      if (on('lead8')) voice(a, B.lead, 'triangle', note + 12, t, len, T.leadVol * .5, .01, .1, 5000);
+    }
+  }
+}
+function bgmTick(){   // 少し先の音まで予約していく(音の時刻は、画面の更新とは別の正確な時計で決まる)
+  const a = actx; if (!a || !bgm.rig || a.state !== 'running') return;
+  if (bgm.paused || document.hidden){ bgm.resync = true; return; }
+  const T = TRACKS[bgm.name], now = a.currentTime;
+  if (bgm.resync || bgm.next < now - .2){ bgm.next = now + .05; bgm.resync = false; }   // 遅れや再開のあとは、追いつかず今から鳴らす
+  const sd = 60 / T.bpm / 4;
+  while (bgm.next < now + .15){ bgmStep(a, T, bgm.rig.bus, bgm.step, bgm.next); bgm.next += sd; bgm.step++; }
+}
+function bgmStop(fade = .35){
+  const a = actx, r = bgm.rig; bgm.name = null; bgm.rig = null; if (!a || !r) return;
+  r.master.gain.cancelScheduledValues(a.currentTime);
+  r.master.gain.setValueAtTime(r.master.gain.value, a.currentTime);
+  r.master.gain.linearRampToValueAtTime(0, a.currentTime + fade);
+  setTimeout(() => { try { r.master.disconnect(); } catch (err) {} }, (fade + 1.5) * 1000);   // 反響が消えてから切り離す
+}
+function bgmStart(name, level){
+  const a = audio(); if (!a || a.state !== 'running') return;
+  bgmStop(.35);
+  const rig = buildRig(a, TRACKS[name]);
+  rig.master.gain.setValueAtTime(0, a.currentTime); rig.master.gain.linearRampToValueAtTime(bgmVol() * (bgm.paused ? .3 : 1), a.currentTime + .4);
+  Object.assign(bgm, {rig, name, level, step:0, next:a.currentTime + .08, resync:false});
+  if (!bgm.timer) bgm.timer = setInterval(bgmTick, 25);
+}
+function bgmWant(){   // いまの場面に合う曲と強さ。nullは静寂
+  if (scene === 'guide') return {n:'title', l:0};
+  const g = game; if (!g || scene === 'result') return null;
+  if (g.boss){
+    const b = g.boss, core = g.enemies.find(e => e.kind === 'core');
+    if (b.phase === 1) return {n:'boss1', l:g.enemies.filter(e => e.kind === 'arm').length === 1 ? 1 : 0};
+    if (b.phase === 2) return {n:'boss2', l:0};
+    if (b.phase === 3){ const r = core ? core.rate || 1 : 1; return {n:'boss3', l:r >= 2 ? 2 : r >= 1.4 ? 1 : 0}; }
+    return null;   // 両腕撃破の直後、本体撃破後の沈黙、ボス撃破後
+  }
+  return {n:'stage' + (g.si + 1), l:g.t > 18 ? 1 : 0};
+}
+function bgmSync(){
+  const a = actx; if (!a || a.state !== 'running') return;
+  const w = bgmWant();
+  if (!w){ if (bgm.name) bgmStop(.3); return; }
+  if (bgm.name !== w.n) bgmStart(w.n, w.l); else bgm.level = w.l;
+  const p = scene === 'pause'; if (p !== bgm.paused){ bgm.paused = p; bgmApplyGain(); }
 }
 
 function kill(g, e){
@@ -340,6 +535,7 @@ function finish(kind){
 }
 function onHit(g){
   g.hits++; g.hitFlash = .25; send([0x21]);
+  zap(g.power <= 1.001);   // パワーが最低のときの被弾は、残機を失うので重い音にする
   if (g.power > 1.001){ g.power = Math.max(1, g.power - CFG.powerHit); g.inv = CFG.invHit; }
   else {
     g.lives--;
@@ -484,7 +680,7 @@ function drawGuide(inp){
     'ダイヤル  ビームの角度を変える', '被弾するとパワーが下がり、残機を失うこともある'];
   rows.forEach((s, i) => tx(s, 40, 176 + i * 28, 14, '#dfe3f7', 'left'));
   tx('キー: ←→移動  Shift低速  Q/Eダイヤル  Enter決定  Pポーズ  Escタイトルへ', W / 2, 298, 12, '#6b7194');
-  tx(muted ? '効果音: OFF(Mで切り替え)' : '効果音: ON(Mで切り替え)', W / 2, 314, 12, '#6b7194');
+  tx(muted ? '音(効果音・BGM): OFF  Mで切り替え' : '音(効果音・BGM): ON  Mで切り替え', W / 2, 314, 12, '#6b7194');
   const dev = inp.a - angleOffset, ok = Math.abs(dev) < 2;
   tx('ダイヤルを回して、ビームを真上に合わせてください', W / 2, 330, 14, '#dfe3f7');
   tx(ok ? '正面に合っています' : `ずれ ${dev > 0 ? '+' : ''}${dev.toFixed(1)}°`, W / 2, 356, 14, ok ? '#4ad19a' : '#ffb23e');
@@ -556,6 +752,7 @@ function frame(now){
       } else goGuide();
     }
   }
+  bgmSync();
   draw(inp);
   requestAnimationFrame(frame);
 }
