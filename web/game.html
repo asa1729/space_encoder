@@ -68,9 +68,9 @@ const STAGES = [{ name: 'STAGE 1', spawns: [
   // ramp: 生きている1秒ごとに発射速度が上がる割合。放置すると弾が溜まって逃げ場がなくなる
   // sway: 左右に揺れる幅(省略は40)
   {t:1,  kind:'ring',   x:240, y:110, r:26, hp:260, stay:40, ramp:.10, sway:0},
-  {t:6.5,  kind:'aim',   x:120, y:110, r:20, hp:350,  stay:13},
-  {t:7,  kind:'spiral', x:90,  y:80,  r:18, hp:250, stay:40, ramp:.06},
-  {t:7,  kind:'spiral', x:390, y:80,  r:18, hp:250, stay:40, ramp:.06},
+  {t:6.5,  kind:'aim',   x:240, y:110, r:20, hp:260,  stay:13},
+  {t:7,  kind:'spiral', x:90,  y:80,  r:18, hp:220, stay:40, ramp:.06},
+  {t:7,  kind:'spiral', x:390, y:80,  r:18, hp:220, stay:40, ramp:.06},
   // slide: 速く上下にゆれながら横切る3体
   {t:11,   kind:'aim', y:270, r:4, hp:3, slide:140, iv:1.1, bob:30},
   {t:11.7, kind:'aim', y:270, r:4, hp:3, slide:140, iv:1.1, bob:30},
