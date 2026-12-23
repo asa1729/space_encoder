@@ -52,6 +52,11 @@ const STAGES = [{ name: 'STAGE 1', spawns: [
   {t:11, kind:'burst', x:240, y:130, r:30, hp:240, stay:12},
   {t:18, kind:'aim',   x:90,  y:170, r:18, hp:80,  stay:8},
   {t:18, kind:'aim',   x:390, y:170, r:18, hp:80,  stay:8},
+  // slide: 右から左へ流れて退場する小型の敵(4体の列)。slide=秒速px、iv=発射間隔
+  {t:21,   kind:'aim', y:240, r:12, hp:35, slide:120, iv:1.6},
+  {t:21.8, kind:'aim', y:240, r:12, hp:35, slide:120, iv:1.6},
+  {t:22.6, kind:'aim', y:240, r:12, hp:35, slide:120, iv:1.6},
+  {t:23.4, kind:'aim', y:240, r:12, hp:35, slide:120, iv:1.6},
   {t:26, kind:'flee',  x:400, y:100, r:12, hp:50,  stay:1.2},
   {t:28, kind:'burst', x:160, y:120, r:26, hp:180, stay:8},
   {t:28, kind:'burst', x:320, y:120, r:26, hp:180, stay:8}
@@ -61,6 +66,10 @@ const STAGES = [{ name: 'STAGE 1', spawns: [
   {t:1,  kind:'ring',   x:240, y:110, r:26, hp:260, stay:40, ramp:.10, sway:0},
   {t:7,  kind:'spiral', x:90,  y:80,  r:18, hp:170, stay:40, ramp:.06},
   {t:7,  kind:'spiral', x:390, y:80,  r:18, hp:170, stay:40, ramp:.06},
+  // slide: 速く上下にゆれながら横切る3体
+  {t:11,   kind:'aim', y:270, r:13, hp:45, slide:170, iv:1.1, bob:30},
+  {t:11.7, kind:'aim', y:270, r:13, hp:45, slide:170, iv:1.1, bob:30},
+  {t:12.4, kind:'aim', y:270, r:13, hp:45, slide:170, iv:1.1, bob:30},
   {t:15, kind:'rain',   x:240, y:60,  r:16, hp:200, stay:40, ramp:.08},
   {t:19, kind:'flee',   x:420, y:100, r:12, hp:60,  stay:1.2},
   {t:24, kind:'ring',   x:130, y:140, r:22, hp:220, stay:40, ramp:.12},
@@ -548,7 +557,9 @@ function updatePlay(dt, inp, edge){
   g.t += dt;
   while (g.spawned < S.length && S[g.spawned].t <= g.t){
     const s = S[g.spawned++];
-    g.enemies.push({...s, hx:s.x, hy:s.y, y:-s.r * 2, st:'enter', stayT:0, fireT:.6 + Math.random() * .6,
+    const sl = s.slide > 0;   // slide: 右の画面外から入り、左へ流れてそのまま退場する(値は秒速px。xは不要、yは高さ)
+    g.enemies.push({...s, hx:s.x, hy:s.y, x: sl ? W + s.r + 20 : s.x, y: sl ? s.y : -s.r * 2, st: sl ? 'slide' : 'enter',
+      stayT:0, fireT: sl ? .3 : .6 + Math.random() * .6,
       maxhp:s.hp, hitT:0, dir:s.x < W / 2 ? 1 : -1, ph:Math.random() * 6});
   }
   // 自機の移動: 押す長さで加速(チョン押しは微調整)、低速ボタンで減速
@@ -567,6 +578,12 @@ function updatePlay(dt, inp, edge){
   for (const e of g.enemies){
     e.hitT = Math.max(0, e.hitT - dt);
     if (e.boss) continue;
+    if (e.st === 'slide'){   // 右から左へ流れる。bob を指定すると上下にゆれる
+      e.stayT += dt; e.x -= e.slide * dt; e.y = e.hy + Math.sin(e.stayT * 2.2 + e.ph) * (e.bob || 0);
+      e.fireT -= dt;
+      if (e.fireT <= 0 && e.x > e.r && e.x < W - e.r){ shoot(g, e, px, py); e.fireT = e.iv || CFG.interval[e.kind]; }   // 画面の中にいる間だけ撃つ
+      continue;
+    }
     if (e.st === 'enter'){ e.y += 140 * dt; if (e.y >= e.hy){ e.y = e.hy; e.st = 'stay'; } }
     else if (e.st === 'stay'){
       e.stayT += dt;
@@ -581,7 +598,7 @@ function updatePlay(dt, inp, edge){
       if (e.kind === 'flee'){ e.x += e.dir * 260 * dt; e.y -= 120 * dt; } else e.y -= 160 * dt;
     }
   }
-  g.enemies = g.enemies.filter(e => !(e.st === 'leave' && (e.y < -60 || e.x < -60 || e.x > W + 60)));
+  g.enemies = g.enemies.filter(e => !(e.st === 'leave' && (e.y < -60 || e.x < -60 || e.x > W + 60)) && !(e.st === 'slide' && e.x < -e.r - 40));
   for (const b of g.bullets){ b.x += b.vx * dt; b.y += b.vy * dt; }
   g.bullets = g.bullets.filter(b => b.x > -20 && b.x < W + 20 && b.y > -20 && b.y < H + 20);
 
@@ -590,7 +607,7 @@ function updatePlay(dt, inp, edge){
   const halfW = CFG.beamWBase + CFG.beamWPer * g.power, dps = CFG.dpsBase + CFG.dpsPerPower * g.power;
   let best = null, bt = 900;
   for (const e of g.enemies){
-    if (e.y < 0) continue;
+    if (e.y < 0 || e.x < -e.r || e.x > W + e.r) continue;   // 画面の外の敵にはビームを当てない
     const vx = e.x - px, vy = e.y - py, along = vx * dx + vy * dy;
     if (along < 0) continue;
     const dist = Math.abs(vx * dy - vy * dx), R = e.r + halfW;
