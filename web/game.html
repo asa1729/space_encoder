@@ -83,7 +83,7 @@ const STAGES = [{ name: 'STAGE 1', spawns: [
   {t:18.3, kind:'aim', y:100, r:4, hp:3, slide:140, iv:1.6},
   {t:18.6, kind:'aim', y:100, r:4, hp:3, slide:140, iv:1.6},
   {t:18.9, kind:'aim', y:100, r:4, hp:3, slide:140, iv:1.6},
-  {t:24, kind:'flee',   x:420, y:100, r:12, hp:60,  stay:1.2},
+  {t:25, kind:'flee',   x:420, y:100, r:12, hp:60,  stay:1.2},
   {t:29, kind:'ring',   x:130, y:140, r:22, hp:220, stay:40, ramp:.12},
   {t:29, kind:'ring',   x:350, y:140, r:22, hp:220, stay:40, ramp:.12}
 ]}, { name: 'STAGE 3  BOSS', boss: true, spawns: [] }];
@@ -685,11 +685,7 @@ function drawGame(){
     circle(px, py, CFG.playerR); ctx.fillStyle = '#fff'; ctx.fill();
   }
   for (const f of g.fx){ circle(f.x, f.y, f.r + f.t * 120); ctx.strokeStyle = f.c; ctx.globalAlpha = 1 - f.t / .5; ctx.lineWidth = 3; ctx.stroke(); ctx.globalAlpha = 1; }
-  if (g.boss){   // 形態の切り替わりの演出
-    const ph = g.boss.phase, msg = ph === 'to2' ? '両腕が復活する…' : ph === 'to3' ? '……' : ph === 'end' ? 'ボス撃破!' : '';
-    if (msg) tx(msg, W / 2, 300, 26, ph === 'end' ? '#4ad19a' : '#ff8ac6', 'center', 700);
-    if (ph === 'to3' && g.boss.timer < 1.2) tx('最終形態', W / 2, 340, 18, '#ff5cae', 'center', 600);
-  }
+
   // HUD
   tx(STAGES[g.si].name, 16, 22, 14, '#9aa1c4', 'left');
   tx(g.score.toLocaleString(), W - 16, 22, 16, '#dfe3f7', 'right', 600);
