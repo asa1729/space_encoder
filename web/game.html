@@ -33,14 +33,15 @@ canvas{width:min(100%,calc((100vh - 56px) * .75));height:auto;aspect-ratio:3/4;b
 const CFG = {
   lives: 3, powerMax: 10, powerStart: 5, powerHit: 0.7, powerKill: 0.5, powerFleeKill: 1,
   invHit: 1.0, invRespawn: 2.5,
-  speedSlow: 110, speedFast: 290, accelSec: 0.2, slowFactor: 0.2,
+  speedSlow: 110, speedFast: 340, accelSec: 0.2, slowFactor: 0.4,
   beamRangeDeg: 75, dialToBeam: 0.5,
   dpsBase: 18, dpsPerPower: 7, beamWBase: 2, beamWPer: 0.7,
   playerR: 3.5, bulletHitScale: 0.8, playerY: 584,
   points: {aim: 100, burst: 150, flee: 300, ring: 250, spiral: 200, rain: 250, arm: 500, core: 2000},
   rateMax: 2.5,   // 敵が生きている間に、弾の発射が速くなる倍率の上限
   interval: {aim: 1.3, burst: 2, ring: 2.4, spiral: .12, rain: .22},   // 基本の発射間隔(秒)
-  bossRateMax: 2.6   // ボス第3形態で、時間とともに攻撃が激しくなる倍率の上限
+  bossRateMax: 2.6,   // ボス第3形態で、時間とともに攻撃が激しくなる倍率の上限
+  volume: .5          // 効果音の音量(0〜1)。Mキーでミュート
 };
 // ステージはデータ。ステージ2・3はここに足すだけ
 const STAGES = [{ name: 'STAGE 1', spawns: [
@@ -85,6 +86,8 @@ const ble = {dev:null, cmd:null, on:false, b:0, a:0};
 const kb = {b:0, a:0, held:new Set()};
 const KEYS = {ArrowLeft:0, KeyA:0, ArrowRight:1, KeyD:1, ShiftLeft:2, ShiftRight:2, Enter:3, Space:4, KeyP:5, Escape:6};
 addEventListener('keydown', e => {
+  audio();   // 最初のキー操作で音を有効にする
+  if (e.code === 'KeyM' && !e.repeat) muted = !muted;
   if (e.code in KEYS){ kb.b |= 1 << KEYS[e.code]; e.preventDefault(); }
   if (e.code === 'KeyQ' || e.code === 'KeyE') kb.held.add(e.code);
 });
@@ -111,6 +114,7 @@ async function attach(dev){
   ble.on = true; status('ok', '接続済み'); $('cbtn').textContent = '切断する'; $('msg').textContent = '';
 }
 $('cbtn').addEventListener('click', async ev => {
+  audio();   // コントローラーだけで遊ぶ場合も、この接続クリックで音が有効になる
   ev.currentTarget.blur();   // Enter/Spaceがボタンに奪われないようにする
   if (ble.on){ ble.dev.gatt.disconnect(); return; }
   if (!navigator.bluetooth){ $('msg').textContent = 'Web Bluetooth非対応です。Chrome/Edgeで開いてください(キーボードでは遊べます)。'; return; }
@@ -232,7 +236,7 @@ function updateBoss(g, dt, px, py){
   } else if (b.phase === 3 && core){                    // 第3形態: 本体が飛び回り、時間とともに激しくなる
     b.p3t += dt;
     const rate = core.rate = Math.min(CFG.bossRateMax, 1 + b.p3t * .045);
-    core.x = 240 + 190 * Math.sin(b.p3t * .5); core.y = 230 + 80 * Math.sin(b.p3t * 1.1 + 1);
+    core.x = 240 + 190 * Math.sin(b.p3t * .7); core.y = 230 + 130 * Math.sin(b.p3t * 1.1 + 1);
     const T = b.tm; for (const k in T) T[k] -= dt;
     if (T.sp <= 0){ b.rot += .3; bul(g, core.x, core.y, b.rot, 125, 4); bul(g, core.x, core.y, b.rot + Math.PI, 125, 4); T.sp = .13 / rate; }
     if (T.ring <= 0){ core.n++; ring(g, core.x, core.y, 16, 100, core.n * .2); T.ring = 2.4 / rate; }
@@ -292,10 +296,40 @@ function shoot(g, e, px, py){
     for (let i = 0; i < n; i++) add(base + (i - (n - 1) / 2) * .17, sp);
   }
 }
+// ============ 効果音(Web Audioで合成。音声ファイルは不要) ============
+let actx = null, noiseBuf = null, muted = false;
+function audio(){   // ブラウザの仕様で、最初のキー操作かクリックのあとでないと鳴らない
+  if (!actx){ try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (err) { return null; } }
+  if (actx.state === 'suspended') actx.resume();
+  return actx;
+}
+// 破裂音: ノイズを低域へ絞りながら減衰させ、低いドン、という音を重ねる。大きい敵ほど低く長い
+function boom(size = 20, big = false, delay = 0){
+  if (muted) return;
+  const a = audio(); if (!a || a.state !== 'running') return;
+  const t = a.currentTime + delay, dur = big ? 1.1 : .28 + size / 160, vol = CFG.volume * (big ? 1 : .8);
+  if (!noiseBuf){
+    noiseBuf = a.createBuffer(1, a.sampleRate, a.sampleRate);
+    const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  const n = a.createBufferSource(); n.buffer = noiseBuf;
+  const lp = a.createBiquadFilter(); lp.type = 'lowpass';
+  lp.frequency.setValueAtTime(big ? 2600 : 3600, t); lp.frequency.exponentialRampToValueAtTime(160, t + dur);
+  const ng = a.createGain(); ng.gain.setValueAtTime(vol, t); ng.gain.exponentialRampToValueAtTime(.001, t + dur);
+  n.connect(lp); lp.connect(ng); ng.connect(a.destination); n.start(t); n.stop(t + dur);
+  const o = a.createOscillator(); o.type = 'sine';
+  o.frequency.setValueAtTime(big ? 120 : 170 - size, t); o.frequency.exponentialRampToValueAtTime(38, t + dur * .8);
+  const og = a.createGain(); og.gain.setValueAtTime(vol * .9, t); og.gain.exponentialRampToValueAtTime(.001, t + dur * .8);
+  o.connect(og); og.connect(a.destination); o.start(t); o.stop(t + dur);
+}
+
 function kill(g, e){
   g.enemies.splice(g.enemies.indexOf(e), 1); g.killed++; g.score += e.pts ?? CFG.points[e.kind];
   g.power = Math.min(CFG.powerMax, g.power + (e.boss ? 1 : e.kind === 'flee' ? CFG.powerFleeKill : CFG.powerKill));
   g.fx.push({x:e.x, y:e.y, t:0, r:e.r, c:KIND[e.kind]});
+  boom(e.r, e.boss && e.kind === 'core');
+  if (e.boss && e.kind === 'core' && g.boss.phase === 3)       // ボスを倒したときは、連続して爆発する
+    for (const [s, d] of [[24, .22], [28, .45], [36, .8]]) boom(s, s > 30, d);
   if (e.boss) bossDown(g, e);
 }
 function finish(kind){
@@ -450,6 +484,7 @@ function drawGuide(inp){
     'ダイヤル  ビームの角度を変える', '被弾するとパワーが下がり、残機を失うこともある'];
   rows.forEach((s, i) => tx(s, 40, 176 + i * 28, 14, '#dfe3f7', 'left'));
   tx('キー: ←→移動  Shift低速  Q/Eダイヤル  Enter決定  Pポーズ  Escタイトルへ', W / 2, 298, 12, '#6b7194');
+  tx(muted ? '効果音: OFF(Mで切り替え)' : '効果音: ON(Mで切り替え)', W / 2, 314, 12, '#6b7194');
   const dev = inp.a - angleOffset, ok = Math.abs(dev) < 2;
   tx('ダイヤルを回して、ビームを真上に合わせてください', W / 2, 330, 14, '#dfe3f7');
   tx(ok ? '正面に合っています' : `ずれ ${dev > 0 ? '+' : ''}${dev.toFixed(1)}°`, W / 2, 356, 14, ok ? '#4ad19a' : '#ffb23e');
