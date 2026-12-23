@@ -701,15 +701,15 @@ function drawGame(){
 }
 function drawGuide(inp){
   tx('SPACE ENCODER', W / 2, 80, 34, '#fff', 'center', 700);
-  tx('ダイヤルで狙い、ボタンで避ける', W / 2, 118, 15, '#9aa1c4');
-  const rows = ['左・右ボタン  移動(押す長さで速さが変わる)', '低速ボタン  押している間だけゆっくり動く',
-    'ダイヤル  ビームの角度を変える', '被弾するとパワーが下がり、残機を失うこともある'];
+  tx('Arduinoの野望', W / 2, 118, 15, '#9aa1c4');
+  const rows = ['左・右ボタン  移動', '低速ボタン  押している間だけゆっくり動く',
+    'ダイヤル  ビームの角度を変える', '被弾するとパワーが下がり、0になると残機を失う'];
   rows.forEach((s, i) => tx(s, 40, 176 + i * 28, 14, '#dfe3f7', 'left'));
   tx('キー: ←→移動  Shift低速  Q/Eダイヤル  Enter決定  Pポーズ  Escタイトルへ', W / 2, 298, 12, '#6b7194');
   tx(muted ? '音(効果音・BGM): OFF  Mで切り替え' : '音(効果音・BGM): ON  Mで切り替え', W / 2, 314, 12, '#6b7194');
   const dev = inp.a - angleOffset, ok = Math.abs(dev) < 2;
   tx('ダイヤルを回して、ビームを真上に合わせてください', W / 2, 330, 14, '#dfe3f7');
-  tx(ok ? '正面に合っています' : `ずれ ${dev > 0 ? '+' : ''}${dev.toFixed(1)}°`, W / 2, 356, 14, ok ? '#4ad19a' : '#ffb23e');
+  tx(ok ? '準備完了！' : `ずれ ${dev > 0 ? '+' : ''}${dev.toFixed(1)}°`, W / 2, 356, 14, ok ? '#4ad19a' : '#ffb23e');
   const th = rad(beamAngle(inp.a)), px = W / 2, py = 540;
   ctx.setLineDash([5, 6]); ctx.strokeStyle = '#4a517c'; ctx.lineWidth = 1.5; line(px, py, px, 390); ctx.setLineDash([]);
   ctx.lineCap = 'round'; ctx.strokeStyle = '#ffb23e'; ctx.lineWidth = 8; line(px, py, px + Math.sin(th) * 150, py - Math.cos(th) * 150);
