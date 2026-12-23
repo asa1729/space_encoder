@@ -232,7 +232,7 @@ function updateBoss(g, dt, px, py){
   } else if (b.phase === 3 && core){                    // 第3形態: 本体が飛び回り、時間とともに激しくなる
     b.p3t += dt;
     const rate = core.rate = Math.min(CFG.bossRateMax, 1 + b.p3t * .045);
-    core.x = 240 + 190 * Math.sin(b.p3t * .7); core.y = 230 + 130 * Math.sin(b.p3t * 1.1 + 1);
+    core.x = 240 + 190 * Math.sin(b.p3t * .5); core.y = 230 + 80 * Math.sin(b.p3t * 1.1 + 1);
     const T = b.tm; for (const k in T) T[k] -= dt;
     if (T.sp <= 0){ b.rot += .3; bul(g, core.x, core.y, b.rot, 125, 4); bul(g, core.x, core.y, b.rot + Math.PI, 125, 4); T.sp = .13 / rate; }
     if (T.ring <= 0){ core.n++; ring(g, core.x, core.y, 16, 100, core.n * .2); T.ring = 2.4 / rate; }
