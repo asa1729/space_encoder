@@ -33,14 +33,14 @@ canvas{width:min(100%,calc((100vh - 56px) * .75));height:auto;aspect-ratio:3/4;b
 const CFG = {
   lives: 3, powerMax: 10, powerStart: 5, powerHit: 0.7, powerKill: 0.5, powerFleeKill: 1,
   invHit: 1.0, invRespawn: 2.5,
-  speedSlow: 110, speedFast: 340, accelSec: 0.2, slowFactor: 0.4,
+  speedSlow: 110, speedFast: 290, accelSec: 0.2, slowFactor: 0.4,
   beamRangeDeg: 75, dialToBeam: 0.5,
   dpsBase: 18, dpsPerPower: 7, beamWBase: 2, beamWPer: 0.7,
   playerR: 3.5, bulletHitScale: 0.8, playerY: 584,
   points: {aim: 100, burst: 150, flee: 300, ring: 250, spiral: 200, rain: 250, arm: 500, core: 2000},
   rateMax: 2.5,   // 敵が生きている間に、弾の発射が速くなる倍率の上限
-  interval: {aim: 1.3, burst: 2, ring: 2.4, spiral: .12, rain: .22},   // 基本の発射間隔(秒)
-  bossRateMax: 2.6,   // ボス第3形態で、時間とともに攻撃が激しくなる倍率の上限
+  interval: {aim: 1.3, burst: 2, ring: 2.4, spiral: .12, rain: .24},   // 基本の発射間隔(秒)
+  bossRateMax: 2,   // ボス第3形態で、時間とともに攻撃が激しくなる倍率の上限
   volume: .5,         // 効果音の音量(0〜1)
   bgmVolume: .35      // BGMの音量(0〜1)。Mキーで効果音とBGMをミュート
 };
