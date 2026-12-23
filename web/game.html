@@ -48,15 +48,19 @@ const CFG = {
 const STAGES = [{ name: 'STAGE 1', spawns: [
   {t:1,  kind:'aim',   x:120, y:110, r:20, hp:90,  stay:9},
   {t:1,  kind:'aim',   x:360, y:110, r:20, hp:90,  stay:9},
+  {t:4,   kind:'aim', y:240, r:4, hp:3, slide:140, iv:1.6},
+  {t:4.4, kind:'aim', y:240, r:4, hp:3, slide:140, iv:1.6},
+  {t:4.8, kind:'aim', y:240, r:4, hp:3, slide:140, iv:1.6},
+  {t:5.2, kind:'aim', y:240, r:4, hp:3, slide:140, iv:1.6},
   {t:7,  kind:'flee',  x:80,  y:90,  r:12, hp:50,  stay:1.2},
   {t:11, kind:'burst', x:240, y:130, r:30, hp:240, stay:12},
   {t:18, kind:'aim',   x:90,  y:170, r:18, hp:80,  stay:8},
   {t:18, kind:'aim',   x:390, y:170, r:18, hp:80,  stay:8},
   // slide: 右から左へ流れて退場する小型の敵(4体の列)。slide=秒速px、iv=発射間隔
-  {t:21,   kind:'aim', y:240, r:12, hp:35, slide:120, iv:1.6},
-  {t:21.8, kind:'aim', y:240, r:12, hp:35, slide:120, iv:1.6},
-  {t:22.6, kind:'aim', y:240, r:12, hp:35, slide:120, iv:1.6},
-  {t:23.4, kind:'aim', y:240, r:12, hp:35, slide:120, iv:1.6},
+  {t:21,   kind:'aim', y:240, r:4, hp:3, slide:140, iv:1.6},
+  {t:21.4, kind:'aim', y:240, r:4, hp:3, slide:140, iv:1.6},
+  {t:21.8, kind:'aim', y:240, r:4, hp:3, slide:140, iv:1.6},
+  {t:22.2, kind:'aim', y:240, r:4, hp:3, slide:140, iv:1.6},
   {t:26, kind:'flee',  x:400, y:100, r:12, hp:50,  stay:1.2},
   {t:28, kind:'burst', x:160, y:120, r:26, hp:180, stay:8},
   {t:28, kind:'burst', x:320, y:120, r:26, hp:180, stay:8}
