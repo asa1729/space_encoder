@@ -702,7 +702,7 @@ function drawGame(){
 function drawGuide(inp){
   tx('SPACE ENCODER', W / 2, 80, 34, '#fff', 'center', 700);
   tx('~空飛ぶArduino~', W / 2, 118, 15, '#9aa1c4');
-  const rows = ['左・右ボタン  移動', '低速ボタン',
+  const rows = ['左・右ボタン  移動', '青スイッチ ポーズ，赤スイッチ タイトルへ',
     'ダイヤル  ビームの角度を変える', '被弾するとパワーが下がり、0になると残機を失う'];
   rows.forEach((s, i) => tx(s, 40, 176 + i * 28, 14, '#dfe3f7', 'left'));
   tx('キー: ←→移動  Shift低速  Q/Eダイヤル  Enter決定  Pポーズ  Escタイトルへ', W / 2, 298, 12, '#6b7194');
